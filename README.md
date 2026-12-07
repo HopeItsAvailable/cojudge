@@ -175,22 +175,26 @@ cojudge
 | Command | Description |
 | --- | --- |
 | `cojudge` | Start server & open browser |
-| `cojudge <slug> <file>` | Open specific problem in browser with local file |
-| `cojudge init <slug> [--lang <lang>] [--output <filename>]` | Initialize a problem file with starter code with filename. Fall back to, for example `solution.rs`, if `filename` is not provided |
-| `cojudge run <slug> <file>` | Run sample tests for a problem from CLI (require running Docker) |
-| `cojudge submit <slug> <file>`| Submit code for a problem from CLI (require running Docker) |
-| `cojudge run <file>` | Run a playground file from CLI (require running Docker) |
-| `cojudge list` | List all available problem slugs |
+| `cojudge <lc-id\|slug> [file]` | Resolve LeetCode `#` or slug, open local file in VS Code + synced Cojudge UI/visualizer |
+| `cojudge --id <number> [--lang L]` | Open problem by LeetCode number (e.g. `cojudge --id 424`) using bundled offline ID map |
+| `cojudge --name <query> [--lang L]` | Fuzzy-search problem name and open in VS Code + Cojudge UI |
+| `cojudge open <target> [file]` | Open a problem by LeetCode `#`, slug, or `--name` |
+| `cojudge init <target> [--lang <lang>] [--output <filename>] [--workspace]` | Initialize starter code (supports LeetCode `#`, `--id`, `--name`, or slug) |
+| `cojudge run <target> [file]` | Run sample tests (auto-detects `~/dev/leetcode/<lc_id>_<slug>.*` when file is omitted) |
+| `cojudge submit <target> [file]` | Submit against official tests & sync solved state to `~/.cojudge/progress.json` |
+| `cojudge push <target> [file]` | Queue a local solution for on-demand LeetCode submission via the browser extension |
+| `cojudge run <file>` | Run a playground file from CLI (requires running Docker) |
+| `cojudge list [filter]` | List problems with LeetCode `#`, `✅`, slug, and difficulty (`solved`, `unsolved`, `easy`, `medium`, `hard`, `blind75`, `nc150`, or query) |
 | `cojudge plugin search [keyword]` | Browse the problem-pack catalog |
 | `cojudge plugin install <id\|owner/repo>` | Install a problem pack (catalog id, GitHub repo, URL or local folder) |
 | `cojudge plugin list` | List installed packs |
 | `cojudge plugin enable\|disable <id>` | Show or hide a pack without removing it |
 | `cojudge plugin upgrade [id]` | Update packs from their source |
 | `cojudge plugin uninstall <id>` | Remove a pack (your progress is kept) |
-| `cojudge mark <slug>` | Mark a problem as solved |
-| `cojudge unmark <slug>` | Unmark a problem as solved |
+| `cojudge mark <target>` | Mark a problem as solved (accepts LeetCode `#`, `--id`, `--name`, or slug; syncs UI + `~/.cojudge/progress.json`) |
+| `cojudge unmark <target>` | Unmark a problem as solved |
 | `cojudge -p, --port <port>` | Start server on specific port (default 5375) |
-| `cojudge -s, --status` | Check if server is running |
+| `cojudge -s, --status` | Check if server (local or Docker container) is running |
 | `cojudge -u, --update` | Update to latest version (git pull, or check GitHub Releases in the desktop CLI) |
 | `cojudge update` | Same as `--update` |
 | `cojudge -l, --logs` | Stream the server logs |
@@ -229,12 +233,63 @@ This starts the app at: http://localhost:5375.
 
 ## Running with Docker (Containerized)
 
-If you prefer to run the entire application inside a Docker container:
+Run Cojudge locally in a container on `http://localhost:5375` with your local solutions (`~/dev/leetcode`) and persistent progress/state (`~/.cojudge`) bind-mounted outside the container:
+
+### Option A: Docker Compose (recommended)
+```bash
+mkdir -p ~/dev/leetcode ~/.cojudge
+docker compose up -d --build
+```
+The image ships with the built-in 151 problems (Blind 75 & NeetCode 150) plus the bundled offline LeetCode ID map (`data/leetcode-id-map.json`). Extra packs like `leetcode-1000` remain installable on demand and persist in `~/.cojudge/content`.
+
+Override defaults via environment variables if desired:
+```bash
+COJUDGE_PORT=5375 COJUDGE_WORKSPACE=~/dev/leetcode COJUDGE_STATE=~/.cojudge docker compose up -d
+```
+
+### Option B: `docker.sh`
 ```bash
 chmod +x docker.sh
 ./docker.sh
 ```
-This builds a local image named `cojudge` and runs it, mapping the host Docker socket so the judge can spawn sibling containers.
+This builds `cojudge` and runs it with `/var/run/docker.sock`, `${COJUDGE_WORKSPACE:-~/dev/leetcode}:/workspace`, and `${COJUDGE_STATE:-~/.cojudge}:/state` mounted.
+
+### Thin Host CLI Shim (VS Code + Live Visualizer Sync, No Host Node Required)
+When running Cojudge in Docker, link `scripts/cojudge-shim` onto your host `PATH`:
+```bash
+ln -sf "$(pwd)/scripts/cojudge-shim" ~/.local/bin/cojudge
+```
+Then use the full CLI workflow directly from your host terminal or VS Code:
+```bash
+cojudge 424                        # Initializes ~/dev/leetcode/424_longest-repeating-character-replacement.py, opens VS Code + synced Cojudge visualizer
+cojudge --name "repeating char"    # Fuzzy-match by name
+cojudge run 424                    # Run sample tests against localhost:5375
+cojudge submit 424                 # Submit against official tests & update ~/.cojudge/progress.json
+cojudge push 424                   # Queue solution for 1-click LeetCode push via the extension
+cojudge list unsolved              # Show unsolved problems with LeetCode #s and difficulties
+```
+Saving edits in VS Code automatically syncs the open problem tab in the Cojudge UI/visualizer.
+
+### Unified Progress & Multi-Format Import
+CLI commands (`mark`, `unmark`, `submit`), the browser UI, and the sync extension all share `~/.cojudge/progress.json` via `/api/progress` as the single source of truth (with graceful `localStorage` fallback when offline).
+
+The homepage **Import** button accepts:
+- Full Cojudge export JSON backups
+- `{ "user-checkboxes": { "two-sum": true } }`
+- `{ "solvedSlugs": ["two-sum", "longest-repeating-character-replacement"] }`
+- Plain `.txt` newline-separated lists of problem slugs or LeetCode numbers
+
+## Two-Way LeetCode Sync Extension (Brave / Chrome MV3)
+
+Use your already-logged-in `leetcode.com` browser session on click — **zero manual cookie pasting** — to keep solved progress and solutions synced between macOS and Windows via LeetCode:
+
+1. Start Cojudge locally (`docker compose up -d` or `cojudge`), reachable at `http://localhost:5375`.
+2. Open `chrome://extensions` (or `brave://extensions`) and enable **Developer mode**.
+3. Click **Load unpacked** and select the [`extension/`](extension/) folder in this repository.
+4. Make sure you are signed into `https://leetcode.com` in the same browser.
+5. Click the **Cojudge Sync** extension icon:
+   - **Pull Solved & Code:** fetches your solved checkmarks and latest accepted submissions from LeetCode and posts them to `http://localhost:5375/api/leetcode-sync/pull` (updating `~/.cojudge/progress.json` and writing `~/dev/leetcode/<lc_id>_<slug>.<ext>` without clobbering newer local edits unless checked).
+   - **Push to LeetCode:** lists solutions queued via `cojudge push <id|slug>` (plus workspace files) from `http://localhost:5375/api/leetcode-sync/push-candidates` and submits them on demand to LeetCode, reporting live submission verdicts (`Accepted`, runtime, memory) back to the popup.
 
 ## Desktop Apps
 

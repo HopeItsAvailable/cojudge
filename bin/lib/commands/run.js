@@ -8,6 +8,12 @@ import {
   resolveProblemDirSync,
   resolveProblemFileSync,
 } from "../contentPaths.js";
+import {
+  extractTargetFromArgs,
+  findExistingSolutionFile,
+  isServerReachable,
+  resolveProblemTarget,
+} from "../problemResolver.js";
 
 function parseDebugLines(args) {
   const debugIdx = args.findIndex(a => a === '--debug-lines');
@@ -82,35 +88,66 @@ export async function handleRun(argsToUse, PORT) {
     process.exit(1);
   }
 
-  let slug = cleanedArgs[1];
-  let filename = cleanedArgs[2];
-
-  if (slug === '-h' || slug === '--help') {
+  if (cleanedArgs[1] === '-h' || cleanedArgs[1] === '--help') {
     showRunHelp();
     return;
   }
 
+  let slug = null;
+  let filename = null;
+  const hasExplicitSelector =
+    cleanedArgs.includes('--id') || cleanedArgs.includes('--name');
+
   if (
-    slug &&
-    !filename &&
-    fs.existsSync(slug) &&
-    !fs.existsSync(resolveProblemDirSync(slug))
+    !hasExplicitSelector &&
+    cleanedArgs[1] &&
+    !cleanedArgs[2] &&
+    fs.existsSync(cleanedArgs[1]) &&
+    !fs.existsSync(resolveProblemDirSync(cleanedArgs[1]))
   ) {
-    filename = slug;
+    filename = cleanedArgs[1];
     slug = "playground";
+  } else {
+    const { mode, query, fileArg } = extractTargetFromArgs(cleanedArgs, 1);
+    slug = query;
+    filename = fileArg;
+
+    if (!slug) {
+      showRunHelp();
+      process.exit(1);
+    }
+
+    if (slug !== "playground") {
+      try {
+        const resolved = resolveProblemTarget(slug, { mode });
+        if (resolved && resolved.installed) {
+          slug = resolved.id;
+          if (!filename) {
+            const autoFile = findExistingSolutionFile(resolved.id, resolved.leetcodeId);
+            if (autoFile) {
+              filename = autoFile.filePath;
+            }
+          }
+        } else if (resolved && resolved.error) {
+          console.error(`Error: ${resolved.error}`);
+          process.exit(1);
+        } else {
+          slug = resolveProblemArgSync(slug);
+        }
+      } catch (e) {
+        console.error(`Error: ${e.message}`);
+        process.exitCode = 1;
+        return;
+      }
+    }
   }
 
   if (!slug || !filename) {
+    if (slug && slug !== "playground" && !filename) {
+      console.error(`Error: No solution file provided or found in workspace for '${slug}'.`);
+    }
     showRunHelp();
     process.exit(1);
-  }
-
-  try {
-    slug = resolveProblemArgSync(slug);
-  } catch (e) {
-    console.error(`Error: ${e.message}`);
-    process.exitCode = 1;
-    return;
   }
   let problemId = slug;
   let isPlayground = slug === "playground";
@@ -163,8 +200,8 @@ export async function handleRun(argsToUse, PORT) {
     stdin = readPipedStdin();
   }
 
-  const pids = getPIDs(PORT);
-  if (pids.length === 0) {
+  const reachable = (await isServerReachable(PORT)) || getPIDs(PORT).length > 0;
+  if (!reachable) {
     console.log("Server not running. Starting it first...");
     await new Promise((resolve) => {
       startServer(PORT, () => {

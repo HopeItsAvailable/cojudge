@@ -610,6 +610,97 @@
         window.removeEventListener('mouseup', handleMouseUp);
     }
 
+    let workspaceSyncTimer: ReturnType<typeof setInterval> | null = null;
+    let workspaceSyncFileName: string | null = null;
+    let workspaceSyncTabId: string | null = null;
+    let workspaceSyncMtime = 0;
+
+    function stopWorkspaceFileSync() {
+        if (workspaceSyncTimer) {
+            clearInterval(workspaceSyncTimer);
+            workspaceSyncTimer = null;
+        }
+        workspaceSyncFileName = null;
+        workspaceSyncTabId = null;
+        workspaceSyncMtime = 0;
+    }
+
+    async function syncWorkspaceFileOnce(fileName: string, isInitial: boolean) {
+        try {
+            const res = await fetch(`/api/workspace/file?name=${encodeURIComponent(fileName)}`, {
+                cache: 'no-store'
+            });
+            if (!res.ok) return;
+            const payload = await res.json();
+            const content = typeof payload?.content === 'string' ? payload.content : null;
+            const mtimeMs = typeof payload?.mtimeMs === 'number' ? payload.mtimeMs : 0;
+            const syncedLang = (payload?.lang || language) as ProgrammingLanguage;
+            if (content === null) return;
+            if (!isInitial && mtimeMs > 0 && mtimeMs === workspaceSyncMtime) return;
+            workspaceSyncMtime = mtimeMs;
+
+            const existingTab =
+                (workspaceSyncTabId && tabs.find((t) => t.fileId === workspaceSyncTabId)) ||
+                tabs.find((t) => t.fileName === fileName);
+
+            if (!existingTab) {
+                await addNewTab(fileName, content, syncedLang);
+                workspaceSyncTabId = tabs[activeTabId]?.fileId ?? null;
+                return;
+            }
+
+            workspaceSyncTabId = existingTab.fileId;
+            const targetIdx = tabs.findIndex((t) => t.fileId === existingTab.fileId);
+            const fkey = fileKey();
+            fileStore.update((s) => {
+                let files = JSON.parse(s[fkey] || '[]') as FileEntry[];
+                const entry = files.find(
+                    (x) => x.fileId === existingTab.fileId && x.language === syncedLang
+                );
+                if (entry) {
+                    if (entry.content === content) return s;
+                    entry.content = content;
+                } else {
+                    files = [
+                        ...files,
+                        {
+                            fileId: existingTab.fileId,
+                            fileName: existingTab.fileName,
+                            language: syncedLang,
+                            content,
+                            viewState: null,
+                            isActive: false,
+                            order: targetIdx >= 0 ? targetIdx : undefined
+                        } as FileEntry
+                    ];
+                }
+                return { ...s, [fkey]: JSON.stringify(files) };
+            });
+
+            if (isInitial || (targetIdx === activeTabId && language === syncedLang)) {
+                suppressSave = true;
+                if (targetIdx >= 0) activeTabId = targetIdx;
+                language = syncedLang;
+                code = content;
+                await tick();
+                suppressSave = false;
+            }
+        } catch {
+            // Silently ignore transient polling errors
+        }
+    }
+
+    async function startWorkspaceFileSync(fileName: string) {
+        stopWorkspaceFileSync();
+        workspaceSyncFileName = fileName;
+        await syncWorkspaceFileOnce(fileName, true);
+        workspaceSyncTimer = setInterval(() => {
+            if (document.visibilityState === 'visible' && workspaceSyncFileName) {
+                void syncWorkspaceFileOnce(workspaceSyncFileName, false);
+            }
+        }, 1500);
+    }
+
     onMount(async () => {
         const module = await import('$lib/components/CodeEditor.svelte');
         CodeEditor = module.default;
@@ -653,6 +744,11 @@
             } catch (e) {
                 console.error('Failed to parse tabs from URL', e);
             }
+        }
+
+        const workspaceFileParam = urlParams.get('workspaceFile');
+        if (workspaceFileParam) {
+            await startWorkspaceFileSync(workspaceFileParam);
         }
 
         const forkData = consumeForkTransfer();
@@ -740,6 +836,7 @@
         window.addEventListener(CLOUD_FLUSH_EVENT, handleCloudFlush);
         window.addEventListener('resize', handleResize);
         return () => {
+            stopWorkspaceFileSync();
             document.removeEventListener('click', handleDocClick);
             document.removeEventListener('contextmenu', handleDocContextMenu);
             document.removeEventListener('keydown', handleKeyDown);

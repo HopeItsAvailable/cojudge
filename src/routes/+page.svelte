@@ -25,7 +25,7 @@
     import DemoBanner from "$lib/components/DemoBanner.svelte";
     import SortIcon from "$lib/components/SortIcon.svelte";
     import userSettingsStorage from '$lib/stores/userSettingsStorage';
-    import userStore from "$lib/stores/userStore";
+    import userStore, { setUserStoreFromServer, syncUserStoreToServer } from "$lib/stores/userStore";
     import bookmarkStore, { toggleBookmarkId } from '$lib/stores/bookmarkStore';
     import { getDifficultyClass } from "$lib/utils/util.js";
     import GameModePopup from "$lib/components/GameModePopup.svelte";
@@ -55,6 +55,7 @@
     import { collectProgressData, writeProgressStorageItem, clearProgressStorage } from '$lib/progressBackup';
 
     import { applyProgressData } from '$lib/progressBackupClient';
+    import { parseClientProgressImport, type ParsedClientImport } from '$lib/progressImport';
     import {
         PASTED_IMAGES_KEY,
         getAllPastedImages,
@@ -81,7 +82,7 @@
     let firebaseApiKeyInput: HTMLInputElement | null = null;
     let loadModalCard: HTMLElement | null = null;
     let loadCodeInputs: HTMLInputElement[] = [];
-    let pendingImport: Record<string, unknown> | null = null;
+    let pendingImport: ParsedClientImport | null = null;
     let showClearConfirm = false;
     let showManageProblems = false;
     let manageProblemsCard: HTMLElement | null = null;
@@ -738,11 +739,7 @@
         if (!file) return;
         try {
             const text = await file.text();
-            const obj = JSON.parse(text);
-            if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
-                throw new Error('Invalid JSON structure.');
-            }
-            pendingImport = obj as Record<string, unknown>;
+            pendingImport = parseClientProgressImport(text);
             await tick();
             importConfirmButton?.focus();
         } catch (err: any) {
@@ -754,18 +751,60 @@
 
     async function confirmImport() {
         if (!pendingImport) return;
+        const importJob = pendingImport;
         try {
-            const pastedImages = extractPastedImages(pendingImport);
-            if (pastedImages) {
-                // Images are stored in IndexedDB, not localStorage; write them
-                // there and keep the key out of the localStorage payload.
-                await importPastedImages(pastedImages);
-                delete pendingImport[PASTED_IMAGES_KEY];
+            if (!importJob.isProgressOnly) {
+                const payload = { ...importJob.data };
+                const pastedImages = extractPastedImages(payload);
+                if (pastedImages) {
+                    // Images are stored in IndexedDB, not localStorage; write them
+                    // there and keep the key out of the localStorage payload.
+                    await importPastedImages(pastedImages);
+                    delete payload[PASTED_IMAGES_KEY];
+                }
+                applyProgressData(payload);
             }
-            applyProgressData(pendingImport);
+
+            let serverCheckboxes: Record<string, boolean> | null = null;
+            if ('user-checkboxes' in importJob.data || importJob.isProgressOnly) {
+                try {
+                    const res = await fetch('/api/progress/import', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            text: importJob.rawText,
+                            replace: !importJob.isProgressOnly
+                        })
+                    });
+                    if (res.ok) {
+                        const result = await res.json();
+                        if (result && typeof result['user-checkboxes'] === 'object') {
+                            serverCheckboxes = result['user-checkboxes'] as Record<string, boolean>;
+                        }
+                    }
+                } catch {
+                    // Graceful offline fallback: apply locally below.
+                }
+
+                if (serverCheckboxes) {
+                    setUserStoreFromServer(serverCheckboxes);
+                } else if (importJob.isProgressOnly) {
+                    const incoming = (importJob.data['user-checkboxes'] as Record<string, boolean>) || {};
+                    const merged: Record<string, boolean> = { ...checkMap };
+                    for (const [slug, solved] of Object.entries(incoming)) {
+                        if (solved) merged[slug] = true;
+                        else delete merged[slug];
+                    }
+                    applyProgressData({ 'user-checkboxes': merged });
+                }
+            }
+
             firebaseConfigured = isFirebaseConfigured();
             firebaseSettingsSaved = hasSavedFirebaseSettings();
-            showImportNotice('Import complete.', false);
+            const notice = importJob.isProgressOnly
+                ? `Imported ${importJob.solvedSlugs.length} solved problem${importJob.solvedSlugs.length === 1 ? '' : 's'}.`
+                : 'Import complete.';
+            showImportNotice(notice, false);
         } catch (err: any) {
             showImportNotice(`Failed to import: ${err?.message || String(err)}`, true);
         } finally {
@@ -1531,6 +1570,7 @@
         try {
             clearProgressStorage(localStorage);
             await clearPastedImages();
+            await syncUserStoreToServer({}, { replace: true });
             void closeClearProgress();
             window.location.reload();
         } catch (err: any) {
@@ -1928,14 +1968,20 @@
                 </div>
             {/if}
         </div>
-        <input bind:this={fileInputEl} type="file" accept="application/json" class="hidden-file-input" onchange={onImportFileSelected} />
+        <input bind:this={fileInputEl} type="file" accept=".json,.txt,application/json,text/plain" class="hidden-file-input" onchange={onImportFileSelected} />
     </div>
     {#if pendingImport}
         <div class="home-modal-shell">
             <button class="home-modal-backdrop" aria-label="Cancel import" tabindex="-1" onclick={cancelImport}></button>
             <div bind:this={importModalCard} class="home-modal-card" role="dialog" aria-modal="true" aria-labelledby="import-dialog-title">
-                <h2 id="import-dialog-title">Import local data?</h2>
-                <p>Matching local solutions, files, settings, and progress will be overwritten by this backup.</p>
+                <h2 id="import-dialog-title">{pendingImport.isProgressOnly ? 'Import solved progress?' : 'Import local data?'}</h2>
+                <p>
+                    {#if pendingImport.isProgressOnly}
+                        Merge {pendingImport.solvedSlugs.length} solved problem{pendingImport.solvedSlugs.length === 1 ? '' : 's'} ({pendingImport.format}) into your local and server progress?
+                    {:else}
+                        Matching local solutions, files, settings, and progress will be overwritten by this backup.
+                    {/if}
+                </p>
                 <div class="home-modal-actions">
                     <button class="btn" type="button" onclick={cancelImport}>Cancel</button>
                     <button bind:this={importConfirmButton} class="btn modal-primary-btn" type="button" onclick={confirmImport}>Import data</button>

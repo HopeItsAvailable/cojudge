@@ -1,5 +1,4 @@
 import fs from "fs";
-import { getDifficultyOrder } from "../utils.js";
 import { loadProgress } from "../progress.js";
 import {
   ensureUserContentSeededSync,
@@ -8,76 +7,123 @@ import {
   resolveCourseFileSync,
   resolveProblemFileSync,
 } from "../contentPaths.js";
+import {
+  fuzzySearchProblems,
+  getLeetCodeIdBySlug,
+  stripTitleNumber,
+} from "../leetcodeMap.js";
 
-export function listProblems() {
+function loadCourseSlugs(courseId) {
+  const coursePath = resolveCourseFileSync(courseId, "courseinfo.json");
+  if (!fs.existsSync(coursePath)) return null;
+  try {
+    const info = JSON.parse(fs.readFileSync(coursePath, "utf8"));
+    const map = info["problems-of-category"] || {};
+    const set = new Set();
+    for (const slugs of Object.values(map)) {
+      if (Array.isArray(slugs)) {
+        for (const s of slugs) set.add(String(s));
+      }
+    }
+    return set;
+  } catch {
+    return null;
+  }
+}
+
+export async function listProblems(args = [], PORT = 5375) {
   ensureUserContentSeededSync();
+  const filterTokens = (Array.isArray(args) ? args.slice(1) : []).filter(
+    (a) => a && !a.startsWith("-"),
+  );
+  const filterRaw = filterTokens.join(" ").trim();
+  const filter = filterRaw.toLowerCase();
+
   console.log(`Content: ${getContentRoot()}`);
-  const blind75Path = resolveCourseFileSync("blind75", "courseinfo.json");
 
   try {
-    let orderedSlugs = [];
-    if (fs.existsSync(blind75Path)) {
-      const courseInfo = JSON.parse(fs.readFileSync(blind75Path, "utf8"));
-      const categories = courseInfo["category-order"] || [];
-      const categoryProblems = courseInfo["problems-of-category"] || {};
-
-      categories.forEach((cat) => {
-        const slugs = categoryProblems[cat] || [];
-        const problemsWithMetadata = slugs.map((slug) => {
-          const metaPath = resolveProblemFileSync(slug, "metadata.json");
-          let difficulty = "unknown";
-          let title = slug;
-          if (fs.existsSync(metaPath)) {
-            try {
-              const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-              difficulty = meta.difficulty || "unknown";
-              title = meta.title || slug;
-            } catch (e) {}
-          }
-          return { slug, difficulty, title };
-        });
-
-        problemsWithMetadata.sort((a, b) => {
-          const diffA = getDifficultyOrder(a.difficulty);
-          const diffB = getDifficultyOrder(b.difficulty);
-          if (diffA !== diffB) return diffA - diffB;
-          return a.title.localeCompare(b.title);
-        });
-
-        orderedSlugs.push(...problemsWithMetadata.map((p) => p.slug));
+    let solved = new Set((loadProgress().solvedSlugs || []));
+    try {
+      const res = await fetch(`http://127.0.0.1:${PORT}/api/progress`, {
+        signal: AbortSignal.timeout(800),
       });
-    } else {
-      orderedSlugs = listProblemSlugsSync();
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.solvedSlugs)) {
+          solved = new Set(data.solvedSlugs);
+        }
+      }
+    } catch {
+      // Offline / local fallback
     }
 
-    const progress = loadProgress();
-    const solved = new Set(progress.solvedSlugs || []);
-
-    console.log(
-      "Available problem slugs (ordered by Blind 75 categories & difficulty):",
-    );
-    orderedSlugs.forEach((s) => {
-      const mark = solved.has(s) ? "\u2705" : "  ";
-      console.log(`  ${mark} ${s}`);
+    const allSlugs = listProblemSlugsSync();
+    const problems = allSlugs.map((id) => {
+      const bare = id.includes("/") ? id.slice(id.indexOf("/") + 1) : id;
+      const metaPath = resolveProblemFileSync(id, "metadata.json");
+      let difficulty = "Unknown";
+      let title = bare;
+      if (fs.existsSync(metaPath)) {
+        try {
+          const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+          difficulty = meta.difficulty || "Unknown";
+          title = stripTitleNumber(meta.title || bare);
+        } catch {}
+      }
+      const lcId = getLeetCodeIdBySlug(id);
+      return {
+        id,
+        slug: bare,
+        leetcodeId: lcId,
+        title,
+        difficulty,
+        solved: solved.has(id) || solved.has(bare),
+      };
     });
 
-    const allFolders = listProblemSlugsSync();
-    const extraSlugs = allFolders
-      .filter((f) => !orderedSlugs.includes(f))
-      .sort();
+    problems.sort((a, b) => {
+      const aId = a.leetcodeId ?? Number.MAX_SAFE_INTEGER;
+      const bId = b.leetcodeId ?? Number.MAX_SAFE_INTEGER;
+      if (aId !== bId) return aId - bId;
+      return a.slug.localeCompare(b.slug);
+    });
 
-    if (extraSlugs.length > 0) {
-      console.log("\nOther problems:");
-      extraSlugs.forEach((s) => {
-        const mark = solved.has(s) ? "\u2705" : "  ";
-        console.log(`  ${mark} ${s}`);
-      });
+    let displayed = problems;
+    if (filter === "blind75" || filter === "nc150" || filter === "neetcode150") {
+      const courseSet = loadCourseSlugs(filter === "blind75" ? "blind75" : "nc150");
+      if (courseSet) {
+        displayed = problems.filter((p) => courseSet.has(p.id) || courseSet.has(p.slug));
+      }
+    } else if (filter === "solved" || filter === "done") {
+      displayed = problems.filter((p) => p.solved);
+    } else if (filter === "unsolved" || filter === "todo") {
+      displayed = problems.filter((p) => !p.solved);
+    } else if (filter === "easy" || filter === "medium" || filter === "hard") {
+      displayed = problems.filter((p) => p.difficulty.toLowerCase() === filter);
+    } else if (filter) {
+      displayed = fuzzySearchProblems(filterRaw, problems, { limit: 100 });
     }
 
-    const totalCount = orderedSlugs.length + extraSlugs.length;
-    console.log(
-      `\nProgress: ${solved.size}/${totalCount} (${Math.round((solved.size / totalCount) * 100)}%)`,
+    const headerLabel = filterRaw
+      ? `Problems matching "${filterRaw}" (${displayed.length}):`
+      : `Available problems (${displayed.length}):`;
+    console.log(headerLabel);
+
+    const maxSlugLen = Math.min(
+      52,
+      Math.max(16, ...displayed.map((p) => p.id.length)),
     );
+
+    for (const p of displayed) {
+      const numCol = p.leetcodeId ? `#${String(p.leetcodeId).padEnd(4)}` : "     ";
+      const mark = p.solved ? "\u2705" : "  ";
+      const slugCol = p.id.padEnd(maxSlugLen);
+      console.log(`  ${numCol} ${mark} ${slugCol}  ${p.difficulty}`);
+    }
+
+    const solvedInCatalog = problems.filter((p) => p.solved).length;
+    const pct = problems.length > 0 ? Math.round((solvedInCatalog / problems.length) * 100) : 0;
+    console.log(`\nProgress: ${solvedInCatalog}/${problems.length} (${pct}%)`);
   } catch (e) {
     console.error("Could not list problems:", e.message);
   }

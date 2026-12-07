@@ -6,6 +6,8 @@ NAME=${NAME:-cojudge}
 HOST_PORT=${HOST_PORT:-5375}
 APP_PORT=${APP_PORT:-3000}
 HOST_DOCKER_SOCKET=${HOST_DOCKER_SOCKET:-/var/run/docker.sock}
+COJUDGE_WORKSPACE=${COJUDGE_WORKSPACE:-$HOME/dev/leetcode}
+COJUDGE_STATE=${COJUDGE_STATE:-$HOME/.cojudge}
 
 # Colors (optional)
 GREEN="\033[0;32m"
@@ -73,14 +75,24 @@ if docker ps -a --format '{{.Names}}' | grep -q "^${NAME}$"; then
   docker rm -f "${NAME}" >/dev/null 2>&1 || true
 fi
 
+mkdir -p "${COJUDGE_WORKSPACE}" "${COJUDGE_STATE}"
+
 printf "%bStarting container '%s' on http://localhost:%s ...%b\n" "$YELLOW" "$NAME" "$HOST_PORT" "$NC"
 docker run -d \
   --name "${NAME}" \
   -p "${HOST_PORT}:${APP_PORT}" \
+  -e "COJUDGE_STATE_DIR=/state" \
+  -e "COJUDGE_PROGRESS_FILE=/state/progress.json" \
+  -e "COJUDGE_CONTENT_DIR=/state/content" \
+  -e "COJUDGE_WORKSPACE_DIR=/workspace" \
   -v "${HOST_DOCKER_SOCKET}:/var/run/docker.sock" \
+  -v "${COJUDGE_WORKSPACE}:/workspace" \
+  -v "${COJUDGE_STATE}:/state" \
   --restart=unless-stopped \
   "${IMAGE}" >/dev/null
 
 printf "%bDone.%b Open %bhttp://localhost:%s%b\n" "$GREEN" "$NC" "$GREEN" "$HOST_PORT" "$NC"
+printf "Workspace: %s\n" "${COJUDGE_WORKSPACE}"
+printf "State:     %s\n" "${COJUDGE_STATE}"
 printf "View logs: docker logs -f %s\n" "$NAME"
 printf "Stop: docker rm -f %s\n" "$NAME"

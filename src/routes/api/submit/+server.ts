@@ -3,6 +3,7 @@ import type { RequestHandler } from './$types';
 import fs from 'fs/promises';
 import vm from 'vm';
 import { ensureUserContentSeeded, resolveProblemFile } from '$lib/server/contentPaths';
+import { setProblemSolved } from '$lib/server/progress';
 import { getMarkerResponses, prepareMarker, type PreparedMarker } from '../../../lib/markerRunner';
 import { ProgramRunner } from '$lib/runners/ProgramRunner';
 import { JavaRunner } from '$lib/runners/JavaRunner';
@@ -70,6 +71,11 @@ async function executeSubmit(problemId: string, language: string, code: string, 
             testCases = JSON.parse(officialContent);
             totalTc = testCases.length;
             if (startTcNo >= totalTc) {
+                try {
+                    setProblemSolved(problemId, true);
+                } catch {
+                    // Never fail a passing submission because of progress file write issues.
+                }
                 job.result = { allAccepted: true, totalTc, passedTc: totalTc, results: [] };
                 job.status = 'completed';
                 return;
@@ -264,6 +270,13 @@ async function executeSubmit(problemId: string, language: string, code: string, 
             error: null
         }));
         const accepted = markerResponses.every((m: any) => m.isCorrect);
+        if (accepted && startTcNo + testCases.length >= totalTc && totalTc > 0) {
+            try {
+                setProblemSolved(problemId, true);
+            } catch {
+                // Never fail a passing submission because of progress file write issues.
+            }
+        }
         job.result = { accepted, totalTc, passedTc: (job.result?.passedTc ? job.result?.passedTc : 0) + testCases.length, results: finalResponse };
         job.status = 'completed';
     } catch (error: any) {
