@@ -179,7 +179,7 @@ cojudge
 | `cojudge --id <number> [--lang L]` | Open problem by LeetCode number (e.g. `cojudge --id 424`) using bundled offline ID map |
 | `cojudge --name <query> [--lang L]` | Fuzzy-search problem name and open in VS Code + Cojudge UI |
 | `cojudge open <target> [file]` | Open a problem by LeetCode `#`, slug, or `--name` |
-| `cojudge init <target> [--lang <lang>] [--output <filename>] [--workspace]` | Initialize starter code (supports LeetCode `#`, `--id`, `--name`, or slug) |
+| `cojudge init <target> --lang <lang> [--output <filename>] [--workspace]` | Initialize starter code (supports LeetCode `#`, `--id`, `--name`, or slug) |
 | `cojudge run <target> [file]` | Run sample tests (auto-detects `~/dev/leetcode/<lc_id>_<slug>.*` when file is omitted) |
 | `cojudge submit <target> [file]` | Submit against official tests & sync solved state to `~/.cojudge/progress.json` |
 | `cojudge push <target> [file]` | Queue a local solution for on-demand LeetCode submission via the browser extension |

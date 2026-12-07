@@ -1,3 +1,4 @@
+// @ts-nocheck
 import {
   DEFAULT_SERVER_URL,
   GQL_QUESTION_ID,

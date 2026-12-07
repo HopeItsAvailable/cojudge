@@ -33,9 +33,18 @@ function loadCourseSlugs(courseId) {
 
 export async function listProblems(args = [], PORT = 5375) {
   ensureUserContentSeededSync();
-  const filterTokens = (Array.isArray(args) ? args.slice(1) : []).filter(
-    (a) => a && !a.startsWith("-"),
-  );
+  const rawArgs = Array.isArray(args) ? args.slice(1) : [];
+  const filterTokens = [];
+  for (let i = 0; i < rawArgs.length; i++) {
+    const token = rawArgs[i];
+    if (!token) continue;
+    if (token === "-p" || token === "--port") {
+      i += 1;
+      continue;
+    }
+    if (token.startsWith("-")) continue;
+    filterTokens.push(token);
+  }
   const filterRaw = filterTokens.join(" ").trim();
   const filter = filterRaw.toLowerCase();
 
