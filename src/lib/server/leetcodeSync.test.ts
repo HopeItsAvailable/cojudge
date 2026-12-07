@@ -15,7 +15,7 @@ import {
 } from '../../routes/api/workspace/file/+server';
 import { GET as resolveGET } from '../../routes/api/problems/resolve/+server';
 import { GET as listGET } from '../../routes/api/problems/list/+server';
-import { handleSyncCors, isAllowedSyncOrigin } from '$lib/server/cors';
+import { handleSyncCors, isAllowedSyncOrigin, isCorsRoute } from '$lib/server/cors';
 import { loadProgress } from '$lib/server/progress';
 
 describe('LeetCode sync APIs, workspace sync, problem resolver endpoints, and CORS', () => {
@@ -27,7 +27,8 @@ describe('LeetCode sync APIs, workspace sync, problem resolver endpoints, and CO
 		COJUDGE_STATE_DIR: process.env.COJUDGE_STATE_DIR,
 		COJUDGE_PROGRESS_FILE: process.env.COJUDGE_PROGRESS_FILE,
 		COJUDGE_PUSH_QUEUE_FILE: process.env.COJUDGE_PUSH_QUEUE_FILE,
-		COJUDGE_CONTENT_DIR: process.env.COJUDGE_CONTENT_DIR
+		COJUDGE_CONTENT_DIR: process.env.COJUDGE_CONTENT_DIR,
+		COJUDGE_ALLOWED_ORIGINS: process.env.COJUDGE_ALLOWED_ORIGINS
 	};
 
 	beforeEach(() => {
@@ -244,11 +245,20 @@ describe('LeetCode sync APIs, workspace sync, problem resolver endpoints, and CO
 		expect(listed.problems.every((p: any) => p.difficulty === 'Easy')).toBe(true);
 	});
 
-	it('enforces safe CORS headers for chrome-extension and localhost origins only', async () => {
+	it('restricts CORS strictly to sync/progress routes and extension origins (with env override)', async () => {
+		delete process.env.COJUDGE_ALLOWED_ORIGINS;
 		expect(isAllowedSyncOrigin('chrome-extension://abcdefghijklmnop')).toBe(true);
-		expect(isAllowedSyncOrigin('http://localhost:5375')).toBe(true);
-		expect(isAllowedSyncOrigin('http://127.0.0.1:5375')).toBe(true);
+		expect(isAllowedSyncOrigin('moz-extension://12345678-abcd-ef01')).toBe(true);
+		expect(isAllowedSyncOrigin('http://localhost:5375')).toBe(false);
+		expect(isAllowedSyncOrigin('http://localhost:3000')).toBe(false);
+		expect(isAllowedSyncOrigin('http://127.0.0.1:5375')).toBe(false);
 		expect(isAllowedSyncOrigin('https://evil.example.com')).toBe(false);
+
+		expect(isCorsRoute('/api/leetcode-sync/pull')).toBe(true);
+		expect(isCorsRoute('/api/progress')).toBe(true);
+		expect(isCorsRoute('/api/progress/import')).toBe(true);
+		expect(isCorsRoute('/api/workspace/file')).toBe(false);
+		expect(isCorsRoute('/api/problems/resolve')).toBe(false);
 
 		const preflight = await handleSyncCors(
 			new Request('http://localhost:5375/api/leetcode-sync/pull', {
@@ -263,14 +273,29 @@ describe('LeetCode sync APIs, workspace sync, problem resolver endpoints, and CO
 			'chrome-extension://abcdefghijklmnop'
 		);
 
+		const workspaceCors = await handleSyncCors(
+			new Request('http://localhost:5375/api/workspace/file', {
+				method: 'GET',
+				headers: { Origin: 'chrome-extension://abcdefghijklmnop' }
+			}),
+			new URL('http://localhost:5375/api/workspace/file'),
+			async () => new Response('ok')
+		);
+		expect(workspaceCors.headers.get('access-control-allow-origin')).toBeNull();
+
 		const blockedOrigin = await handleSyncCors(
 			new Request('http://localhost:5375/api/leetcode-sync/pull', {
 				method: 'GET',
-				headers: { Origin: 'https://evil.example.com' }
+				headers: { Origin: 'http://localhost:3000' }
 			}),
 			new URL('http://localhost:5375/api/leetcode-sync/pull'),
 			async () => new Response('ok')
 		);
 		expect(blockedOrigin.headers.get('access-control-allow-origin')).toBeNull();
+
+		process.env.COJUDGE_ALLOWED_ORIGINS = 'http://localhost:5375, https://custom.local/';
+		expect(isAllowedSyncOrigin('http://localhost:5375')).toBe(true);
+		expect(isAllowedSyncOrigin('https://custom.local')).toBe(true);
+		expect(isAllowedSyncOrigin('http://localhost:3000')).toBe(false);
 	});
 });

@@ -157,10 +157,17 @@ describe('unified server-backed progress & multi-format import', () => {
 		expect(ss.isProgressOnly).toBe(true);
 		expect(ss.data['user-checkboxes']).toEqual({ 'two-sum': true, '3sum': true });
 
-		const txt = parseClientProgressImport('two-sum\nvalid-anagram\n# comment\n424\n');
+		const txt = parseClientProgressImport('two-sum\nvalid-anagram\n# comment\n424\n#1\n#1, #424 # inline note\n');
 		expect(txt.format).toBe('slug-list');
 		expect(txt.isProgressOnly).toBe(true);
-		expect(txt.solvedSlugs).toEqual(['424', 'two-sum', 'valid-anagram']);
+		expect(txt.solvedSlugs).toEqual(['#1', '#424', '424', 'two-sum', 'valid-anagram']);
+
+		const serverHashIds = parseProgressImport('# solved list\n#1\n#424 # sliding window\n');
+		expect(serverHashIds.format).toBe('slug-list');
+		expect(serverHashIds.solvedSlugs).toEqual([
+			'longest-repeating-character-replacement',
+			'two-sum'
+		]);
 
 		const full = parseClientProgressImport(
 			JSON.stringify({

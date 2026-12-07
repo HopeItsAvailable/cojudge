@@ -53,6 +53,10 @@ let pendingSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let lastHydratedAt = 0;
 
 export function setUserStoreFromServer(checkboxes: Record<string, boolean>): void {
+	if (pendingSyncTimer) {
+		clearTimeout(pendingSyncTimer);
+		pendingSyncTimer = null;
+	}
 	const sanitized = sanitizeCheckboxes(checkboxes);
 	if (sameCheckboxMap(get(userStore), sanitized)) return;
 	suppressServerSync = true;

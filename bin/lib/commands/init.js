@@ -7,6 +7,7 @@ import {
   resolveProblemFileSync,
 } from "../contentPaths.js";
 import {
+  EXT_BY_LANG,
   extractTargetFromArgs,
   getWorkspaceDir,
   getWorkspaceSolutionFileName,
@@ -73,18 +74,7 @@ export function handleInit(argsToUse) {
     process.exit(1);
   }
 
-  const extMap = {
-    java: ".java",
-    python: ".py",
-    cpp: ".cpp",
-    rust: ".rs",
-    csharp: ".cs",
-    go: ".go",
-    typescript: ".ts",
-    php: ".php",
-  };
-
-  const extension = extMap[lang] || ".txt";
+  const extension = EXT_BY_LANG[lang] || ".txt";
   let defaultFilename = `solution${extension}`;
   if (["java", "cpp", "csharp", "go", "typescript"].includes(lang)) {
     defaultFilename = `Solution${extension}`;

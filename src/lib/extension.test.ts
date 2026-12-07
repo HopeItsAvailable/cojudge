@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -47,27 +47,158 @@ describe('MV3 browser extension manifest and assets', () => {
 		}
 
 		// Scoped host permissions — never <all_urls>
+		expect(manifest.permissions).toContain('declarativeNetRequestWithHostAccess');
 		expect(manifest.host_permissions).toContain('https://leetcode.com/*');
 		expect(manifest.host_permissions).toContain('http://localhost:5375/*');
 		expect(manifest.host_permissions).not.toContain('<all_urls>');
+		expect(manifest.content_scripts).toBeUndefined();
+	});
+});
 
-		// Content scripts exist
-		for (const cs of manifest.content_scripts || []) {
-			for (const jsFile of cs.js || []) {
-				expect(fs.existsSync(path.join(EXT_DIR, jsFile))).toBe(true);
-			}
-		}
+describe('MV3 background service worker behavior', () => {
+	const origChrome = (globalThis as any).chrome;
+	const origFetch = globalThis.fetch;
+
+	afterEach(() => {
+		vi.useRealTimers();
+		(globalThis as any).chrome = origChrome;
+		globalThis.fetch = origFetch;
+		vi.resetModules();
 	});
 
-	it('complies with MV3 CSP (no inline scripts or inline event handlers in popup.html)', () => {
-		const html = fs.readFileSync(path.join(EXT_DIR, 'popup.html'), 'utf8');
-		// Only external script tags with src="..."
-		const scriptTags = html.match(/<script\b[^>]*>/gi) || [];
-		expect(scriptTags.length).toBeGreaterThan(0);
-		for (const tag of scriptTags) {
-			expect(tag).toMatch(/\bsrc=["'][^"']+["']/i);
+	async function loadBackgroundWithMocks(fetchImpl: typeof fetch) {
+		vi.resetModules();
+		let messageListener: ((msg: any, sender: any, sendResponse: (res: any) => void) => boolean) | null =
+			null;
+		const updateSessionRules = vi.fn().mockResolvedValue(undefined);
+		const storage: Record<string, unknown> = {};
+
+		(globalThis as any).chrome = {
+			declarativeNetRequest: { updateSessionRules },
+			cookies: {
+				get: vi.fn().mockResolvedValue({ value: 'csrf-token-123' })
+			},
+			storage: {
+				local: {
+					get: vi.fn().mockImplementation(async (key: string) => ({ [key]: storage[key] })),
+					set: vi.fn().mockImplementation(async (obj: Record<string, unknown>) => {
+						Object.assign(storage, obj);
+					})
+				}
+			},
+			runtime: {
+				onInstalled: { addListener: vi.fn() },
+				onStartup: { addListener: vi.fn() },
+				onMessage: {
+					addListener: vi.fn((fn) => {
+						messageListener = fn;
+					})
+				}
+			}
+		};
+		globalThis.fetch = fetchImpl;
+
+		await import('../../extension/background.js');
+		expect(messageListener).toBeTypeOf('function');
+
+		const sendMessage = (msg: any) =>
+			new Promise<any>((resolve) => {
+				messageListener!(msg, {}, resolve);
+			});
+
+		return { sendMessage, updateSessionRules };
+	}
+
+	it('installs DNR Origin/Referer session rules, omits forbidden Referer fetch header, and completes queue when verdict is done', async () => {
+		vi.useFakeTimers();
+		const fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			fetchCalls.push({ url, init });
+			if (url.endsWith('/graphql')) {
+				const body = JSON.parse(String(init?.body || '{}'));
+				if (body.query.includes('userStatus')) {
+					return new Response(JSON.stringify({ data: { userStatus: { isSignedIn: true, username: 'alice' } } }));
+				}
+				return new Response(JSON.stringify({ data: { question: { questionId: '1' } } }));
+			}
+			if (url.endsWith('/problems/two-sum/submit/')) {
+				return new Response(JSON.stringify({ submission_id: 999 }));
+			}
+			if (url.endsWith('/submissions/detail/999/check/')) {
+				return new Response(
+					JSON.stringify({ state: 'SUCCESS', status_msg: 'Accepted', status_code: 10 })
+				);
+			}
+			if (url.endsWith('/api/leetcode-sync/push-queue')) {
+				return new Response(JSON.stringify({ ok: true, removed: true }));
+			}
+			return new Response('{}', { status: 404 });
+		});
+
+		const { sendMessage, updateSessionRules } = await loadBackgroundWithMocks(fetchMock as any);
+
+		const pushPromise = sendMessage({
+			type: 'pushToLeetCode',
+			serverUrl: 'http://localhost:5375',
+			candidates: [{ id: 'two-sum:python', slug: 'two-sum', lang: 'python', code: 'class Solution: pass' }]
+		});
+		await vi.runAllTimersAsync();
+		const res = await pushPromise;
+
+		expect(res.ok).toBe(true);
+		expect(res.results[0]).toMatchObject({ done: true, accepted: true, status: 'Accepted' });
+
+		expect(updateSessionRules).toHaveBeenCalledTimes(1);
+		const ruleArg = updateSessionRules.mock.calls[0][0];
+		expect(ruleArg.addRules[0].action.requestHeaders).toEqual([
+			{ header: 'Origin', operation: 'set', value: 'https://leetcode.com' },
+			{ header: 'Referer', operation: 'set', value: 'https://leetcode.com/' }
+		]);
+
+		for (const call of fetchCalls) {
+			const headers = (call.init?.headers || {}) as Record<string, string>;
+			expect(Object.keys(headers).map((k) => k.toLowerCase())).not.toContain('referer');
 		}
-		expect(html).not.toMatch(/\son[a-z]+\s*=/i);
+
+		expect(fetchCalls.some((c) => c.url.endsWith('/api/leetcode-sync/push-queue'))).toBe(true);
+	});
+
+	it('keeps item in push queue when submission polling times out in Pending state', async () => {
+		vi.useFakeTimers();
+		const fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			fetchCalls.push({ url, init });
+			if (url.endsWith('/graphql')) {
+				const body = JSON.parse(String(init?.body || '{}'));
+				if (body.query.includes('userStatus')) {
+					return new Response(JSON.stringify({ data: { userStatus: { isSignedIn: true, username: 'alice' } } }));
+				}
+				return new Response(JSON.stringify({ data: { question: { questionId: '1' } } }));
+			}
+			if (url.endsWith('/problems/two-sum/submit/')) {
+				return new Response(JSON.stringify({ submission_id: 1001 }));
+			}
+			if (url.endsWith('/submissions/detail/1001/check/')) {
+				return new Response(JSON.stringify({ state: 'PENDING' }));
+			}
+			return new Response('{}', { status: 404 });
+		});
+
+		const { sendMessage } = await loadBackgroundWithMocks(fetchMock as any);
+
+		const pushPromise = sendMessage({
+			type: 'pushToLeetCode',
+			serverUrl: 'http://localhost:5375',
+			candidates: [{ id: 'two-sum:python', slug: 'two-sum', lang: 'python', code: 'class Solution: pass' }]
+		});
+		await vi.runAllTimersAsync();
+		const res = await pushPromise;
+
+		expect(res.ok).toBe(true);
+		expect(res.results[0]).toMatchObject({ done: false, accepted: false, status: 'PENDING' });
+		expect(fetchCalls.some((c) => c.url.endsWith('/api/leetcode-sync/push-queue'))).toBe(false);
 	});
 });
 

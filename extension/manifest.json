@@ -5,6 +5,7 @@
   "description": "Two-way sync between your logged-in LeetCode account and local Cojudge (localhost:5375). Pull solved checkmarks and accepted code, or push passing solutions on demand.",
   "permissions": [
     "cookies",
+    "declarativeNetRequestWithHostAccess",
     "storage"
   ],
   "host_permissions": [
@@ -16,17 +17,6 @@
     "service_worker": "background.js",
     "type": "module"
   },
-  "content_scripts": [
-    {
-      "matches": [
-        "https://leetcode.com/problems/*"
-      ],
-      "js": [
-        "content.js"
-      ],
-      "run_at": "document_idle"
-    }
-  ],
   "action": {
     "default_popup": "popup.html",
     "default_title": "Cojudge LeetCode Sync",

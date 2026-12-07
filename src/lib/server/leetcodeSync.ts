@@ -3,82 +3,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { getLeetCodeIdBySlug, getSlugByLeetCodeId, parseLeetCodeId } from '$lib/server/leetcodeMap';
 import { getStateDir, importProgress, loadProgress, setProblemSolved } from '$lib/server/progress';
+import {
+	COJUDGE_TO_LEETCODE_LANG,
+	EXT_BY_LANG as LANG_TO_EXT,
+	LANG_BY_EXT as EXT_TO_LANG,
+	normalizeLangName as normalizeLanguage,
+	toLeetCodeLang
+} from '../../../bin/lib/problemResolver.js';
 
 const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
 
-export const LANG_TO_EXT: Record<string, string> = {
-	python: '.py',
-	java: '.java',
-	cpp: '.cpp',
-	rust: '.rs',
-	csharp: '.cs',
-	go: '.go',
-	typescript: '.ts',
-	javascript: '.js',
-	php: '.php'
-};
-
-export const EXT_TO_LANG: Record<string, string> = {
-	'.py': 'python',
-	'.java': 'java',
-	'.cpp': 'cpp',
-	'.cc': 'cpp',
-	'.cxx': 'cpp',
-	'.rs': 'rust',
-	'.cs': 'csharp',
-	'.go': 'go',
-	'.ts': 'typescript',
-	'.js': 'javascript',
-	'.php': 'php'
-};
-
-export const COJUDGE_TO_LEETCODE_LANG: Record<string, string> = {
-	python: 'python3',
-	java: 'java',
-	cpp: 'cpp',
-	rust: 'rust',
-	csharp: 'csharp',
-	go: 'golang',
-	typescript: 'typescript',
-	javascript: 'javascript',
-	php: 'php'
-};
-
-export function normalizeLanguage(rawLang: unknown): string {
-	const cleaned = String(rawLang ?? '').trim().toLowerCase();
-	switch (cleaned) {
-		case 'py':
-		case 'python':
-		case 'python3':
-			return 'python';
-		case 'java':
-			return 'java';
-		case 'c++':
-		case 'cpp':
-		case 'cc':
-			return 'cpp';
-		case 'rs':
-		case 'rust':
-			return 'rust';
-		case 'cs':
-		case 'c#':
-		case 'csharp':
-			return 'csharp';
-		case 'go':
-		case 'golang':
-			return 'go';
-		case 'ts':
-		case 'typescript':
-			return 'typescript';
-		case 'js':
-		case 'javascript':
-			return 'javascript';
-		case 'php':
-			return 'php';
-		default:
-			return cleaned || 'python';
-	}
-}
+export { COJUDGE_TO_LEETCODE_LANG, EXT_TO_LANG, LANG_TO_EXT, normalizeLanguage, toLeetCodeLang };
 
 export function langToExt(lang: string): string {
 	const normalized = normalizeLanguage(lang);
@@ -87,11 +22,6 @@ export function langToExt(lang: string): string {
 
 export function extToLang(ext: string): string {
 	return EXT_TO_LANG[String(ext || '').toLowerCase()] ?? 'plaintext';
-}
-
-export function toLeetCodeLang(lang: string): string {
-	const normalized = normalizeLanguage(lang);
-	return COJUDGE_TO_LEETCODE_LANG[normalized] ?? normalized;
 }
 
 export function getWorkspaceDir(): string {

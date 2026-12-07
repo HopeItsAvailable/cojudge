@@ -43,8 +43,20 @@ export const LANG_BY_EXT = {
   ".php": "php",
 };
 
+export const COJUDGE_TO_LEETCODE_LANG = {
+  python: "python3",
+  java: "java",
+  cpp: "cpp",
+  rust: "rust",
+  csharp: "csharp",
+  go: "golang",
+  typescript: "typescript",
+  javascript: "javascript",
+  php: "php",
+};
+
 export function normalizeLangName(lang) {
-  const cleaned = String(lang || "").trim().toLowerCase();
+  const cleaned = String(lang ?? "").trim().toLowerCase();
   switch (cleaned) {
     case "py":
     case "python":
@@ -54,6 +66,7 @@ export function normalizeLangName(lang) {
       return "java";
     case "c++":
     case "cpp":
+    case "cc":
       return "cpp";
     case "rs":
     case "rust":
@@ -76,6 +89,11 @@ export function normalizeLangName(lang) {
     default:
       return cleaned || "python";
   }
+}
+
+export function toLeetCodeLang(lang) {
+  const normalized = normalizeLangName(lang);
+  return COJUDGE_TO_LEETCODE_LANG[normalized] ?? normalized;
 }
 
 export function getWorkspaceDir() {

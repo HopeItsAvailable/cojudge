@@ -146,8 +146,8 @@ export function parseClientProgressImport(rawText: string): ParsedClientImport {
 	// Plain newline- or comma-separated list of slugs / LeetCode IDs
 	const slugs: string[] = [];
 	for (const line of trimmed.split(/\r?\n/)) {
-		const withoutComment = line.replace(/\s+#.*$/, '').trim();
-		if (!withoutComment || withoutComment.startsWith('#')) continue;
+		const withoutComment = line.replace(/\s+#(?!\d+(?:\s*(?:$|,|#))).*$/, '').trim();
+		if (!withoutComment || /^#(?!\d+(?:\s*(?:$|,)))/.test(withoutComment)) continue;
 		for (const part of withoutComment.split(',')) {
 			const slug = cleanSlugEntry(part);
 			if (slug) slugs.push(slug);

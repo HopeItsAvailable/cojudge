@@ -9,19 +9,8 @@ import {
   isServerReachable,
   normalizeLangName,
   resolveProblemTarget,
+  toLeetCodeLang,
 } from "../problemResolver.js";
-
-const TO_LEETCODE_LANG = {
-  python: "python3",
-  java: "java",
-  cpp: "cpp",
-  rust: "rust",
-  csharp: "csharp",
-  go: "golang",
-  typescript: "typescript",
-  javascript: "javascript",
-  php: "php",
-};
 
 function queueLocally(item) {
   const queueFile = path.join(getStateDir(), "push-queue.json");
@@ -141,7 +130,7 @@ Examples:
       slug,
       leetcodeId,
       lang: normLang,
-      leetcodeLang: TO_LEETCODE_LANG[normLang] || normLang,
+      leetcodeLang: toLeetCodeLang(normLang),
       fileName,
       filePath: targetFilePath,
       code,

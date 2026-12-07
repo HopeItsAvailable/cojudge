@@ -252,8 +252,8 @@ export function parseProgressImport(input) {
     const lines = parsed.split(/\r?\n/);
     const slugs = [];
     for (const line of lines) {
-      const withoutComment = line.replace(/\s+#.*$/, "").trim();
-      if (!withoutComment || withoutComment.startsWith("#")) continue;
+      const withoutComment = line.replace(/\s+#(?!\d+(?:\s*(?:$|,|#))).*$/, "").trim();
+      if (!withoutComment || /^#(?!\d+(?:\s*(?:$|,)))/.test(withoutComment)) continue;
       const parts = withoutComment.split(",").map((p) => p.trim()).filter(Boolean);
       for (const part of parts) {
         const slug = normalizeSlugToken(part);

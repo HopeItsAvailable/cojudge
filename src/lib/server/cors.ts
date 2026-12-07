@@ -1,20 +1,31 @@
-const CORS_API_PREFIXES = [
-	'/api/leetcode-sync',
-	'/api/progress',
-	'/api/problems/',
-	'/api/workspace/'
-];
+const CORS_API_PREFIXES = ['/api/leetcode-sync', '/api/progress'];
 
-const ALLOWED_ORIGIN_RE =
-	/^(?:chrome-extension:\/\/[a-z0-9]+|moz-extension:\/\/[a-z0-9-]+|https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?)$/i;
+const ALLOWED_EXTENSION_ORIGIN_RE =
+	/^(?:chrome-extension:\/\/[a-z0-9]+|moz-extension:\/\/[a-z0-9-]+)$/i;
+
+function getConfiguredAllowedOrigins(): Set<string> {
+	const raw = (process.env.COJUDGE_ALLOWED_ORIGINS || '').trim();
+	if (!raw) return new Set();
+	return new Set(
+		raw
+			.split(',')
+			.map((entry) => entry.trim().replace(/\/+$/, ''))
+			.filter(Boolean)
+	);
+}
 
 export function isAllowedSyncOrigin(origin: string | null): boolean {
 	if (!origin) return false;
-	return ALLOWED_ORIGIN_RE.test(origin);
+	const normalized = origin.trim().replace(/\/+$/, '');
+	if (!normalized) return false;
+	if (ALLOWED_EXTENSION_ORIGIN_RE.test(normalized)) return true;
+	return getConfiguredAllowedOrigins().has(normalized);
 }
 
 export function isCorsRoute(pathname: string): boolean {
-	return CORS_API_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(prefix));
+	return CORS_API_PREFIXES.some(
+		(prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+	);
 }
 
 export function applyCorsHeaders(headers: Headers, origin: string): void {

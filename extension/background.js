@@ -21,6 +21,54 @@ const STORAGE_KEYS = {
   LAST_SYNC: "lastSyncSummary",
 };
 
+const LEETCODE_HEADER_RULE_ID = 1;
+let headerRulePromise = null;
+
+async function ensureLeetCodeHeaderRules() {
+  if (!chrome?.declarativeNetRequest?.updateSessionRules) return;
+  if (!headerRulePromise) {
+    headerRulePromise = chrome.declarativeNetRequest
+      .updateSessionRules({
+        removeRuleIds: [LEETCODE_HEADER_RULE_ID],
+        addRules: [
+          {
+            id: LEETCODE_HEADER_RULE_ID,
+            priority: 1,
+            action: {
+              type: "modifyHeaders",
+              requestHeaders: [
+                { header: "Origin", operation: "set", value: LEETCODE_BASE_URL },
+                { header: "Referer", operation: "set", value: `${LEETCODE_BASE_URL}/` },
+              ],
+            },
+            condition: {
+              urlFilter: "||leetcode.com/",
+              tabIds: [-1],
+              resourceTypes: ["xmlhttprequest", "other"],
+            },
+          },
+        ],
+      })
+      .catch((err) => {
+        headerRulePromise = null;
+        throw err;
+      });
+  }
+  await headerRulePromise;
+}
+
+if (chrome?.runtime?.onInstalled?.addListener) {
+  chrome.runtime.onInstalled.addListener(() => {
+    void ensureLeetCodeHeaderRules().catch(() => {});
+  });
+}
+
+if (chrome?.runtime?.onStartup?.addListener) {
+  chrome.runtime.onStartup.addListener(() => {
+    void ensureLeetCodeHeaderRules().catch(() => {});
+  });
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -47,10 +95,10 @@ async function getCsrfToken() {
 }
 
 async function leetcodeGraphql(query, variables = {}) {
+  await ensureLeetCodeHeaderRules();
   const csrfToken = await getCsrfToken();
   const headers = {
     "Content-Type": "application/json",
-    Referer: `${LEETCODE_BASE_URL}/`,
   };
   if (csrfToken) {
     headers["x-csrftoken"] = csrfToken;
@@ -91,6 +139,7 @@ async function getLeetCodeUserStatus() {
 }
 
 async function fetchAllSolvedSlugs() {
+  await ensureLeetCodeHeaderRules();
   // Fast single-request path via LeetCode's authenticated problems endpoint
   try {
     const res = await fetch(`${LEETCODE_BASE_URL}/api/problems/all/`, {
@@ -281,6 +330,7 @@ async function submitSingleCandidate(candidate, serverUrl) {
     throw new Error(`Could not resolve LeetCode questionId for '${slug}'.`);
   }
 
+  await ensureLeetCodeHeaderRules();
   const csrfToken = await getCsrfToken();
   const leetcodeLang = mapCojudgeLangToLeetCode(candidate.leetcodeLang || candidate.lang);
   const submitRes = await fetch(`${LEETCODE_BASE_URL}/problems/${slug}/submit/`, {
@@ -288,7 +338,6 @@ async function submitSingleCandidate(candidate, serverUrl) {
     credentials: "include",
     headers: {
       "Content-Type": "application/json",
-      Referer: `${LEETCODE_BASE_URL}/problems/${slug}/`,
       ...(csrfToken ? { "x-csrftoken": csrfToken } : {}),
     },
     body: JSON.stringify({
@@ -319,9 +368,6 @@ async function submitSingleCandidate(candidate, serverUrl) {
       {
         method: "GET",
         credentials: "include",
-        headers: {
-          Referer: `${LEETCODE_BASE_URL}/problems/${slug}/`,
-        },
       },
     );
     if (!checkRes.ok) continue;
@@ -330,22 +376,23 @@ async function submitSingleCandidate(candidate, serverUrl) {
     if (verdict.done) break;
   }
 
-  // Report completion back to local Cojudge push queue
-  try {
-    await fetch(`${serverUrl}/api/leetcode-sync/push-queue`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "complete",
-        id: candidate.id,
-        slug,
-        lang: candidate.lang,
-        submissionId,
-        verdict: verdict.status,
-      }),
-    });
-  } catch {
-    // Non-fatal if server queue update fails after remote submission
+  if (verdict.done) {
+    try {
+      await fetch(`${serverUrl}/api/leetcode-sync/push-queue`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "complete",
+          id: candidate.id,
+          slug,
+          lang: candidate.lang,
+          submissionId,
+          verdict: verdict.status,
+        }),
+      });
+    } catch {
+      // Non-fatal if server queue update fails after remote submission
+    }
   }
 
   return {

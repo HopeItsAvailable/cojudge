@@ -34,8 +34,10 @@ export interface DiscoveredSolutionFile {
 
 export const EXT_BY_LANG: Record<string, string>;
 export const LANG_BY_EXT: Record<string, string>;
+export const COJUDGE_TO_LEETCODE_LANG: Record<string, string>;
 
-export function normalizeLangName(lang: string | null | undefined): string;
+export function normalizeLangName(lang: unknown): string;
+export function toLeetCodeLang(lang: string): string;
 export function getWorkspaceDir(): string;
 export function getWorkspaceSolutionFileName(
 	slug: string,
