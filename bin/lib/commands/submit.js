@@ -8,6 +8,13 @@ import {
   resolveProblemArgSync,
   resolveProblemDirSync,
 } from "../contentPaths.js";
+import {
+  extractTargetFromArgs,
+  findExistingSolutionFile,
+  isServerReachable,
+  resolveProblemTarget,
+  syncSolvedToServer,
+} from "../problemResolver.js";
 
 export async function handleSubmit(argsToUse, PORT) {
   ensureUserContentSeededSync();
@@ -18,41 +25,61 @@ export async function handleSubmit(argsToUse, PORT) {
     process.exit(1);
   }
 
-  let slug = argsToUse[1];
+  if (argsToUse[1] === '-h' || argsToUse[1] === '--help') {
+    console.log(`
+cojudge submit - Submit code against official test cases
+
+Usage:
+  cojudge submit <lc-id|slug> [file]   Submit code for a problem
+  cojudge submit --id <num> [file]     Submit by LeetCode problem number
+  cojudge submit --name <query> [file] Submit by fuzzy problem name
+
+Examples:
+  cojudge submit 424
+  cojudge submit two-sum Solution.py
+  cojudge submit --name "valid parens" stack.cpp
+`);
+    return;
+  }
+
+  const { mode, query, fileArg } = extractTargetFromArgs(argsToUse, 1);
+  let slug = query;
+  let filename = fileArg;
+
+  if (!slug) {
+    console.log(`
+cojudge submit - Submit code against official test cases
+
+Usage:
+  cojudge submit <lc-id|slug> [file]   Submit code for a problem
+`);
+    process.exit(1);
+  }
+
   try {
-    slug = resolveProblemArgSync(slug);
+    const resolved = resolveProblemTarget(slug, { mode });
+    if (resolved && resolved.installed) {
+      slug = resolved.id;
+      if (!filename) {
+        const autoFile = findExistingSolutionFile(resolved.id, resolved.leetcodeId);
+        if (autoFile) {
+          filename = autoFile.filePath;
+        }
+      }
+    } else if (resolved && resolved.error) {
+      console.error(`Error: ${resolved.error}`);
+      process.exit(1);
+    } else {
+      slug = resolveProblemArgSync(slug);
+    }
   } catch (e) {
     console.error(`Error: ${e.message}`);
     process.exitCode = 1;
     return;
   }
-  const filename = argsToUse[2];
 
-  if (slug === '-h' || slug === '--help') {
-    console.log(`
-cojudge submit - Submit code against official test cases
-
-Usage:
-  cojudge submit <slug> <file>   Submit code for a problem
-
-Examples:
-  cojudge submit two-sum Solution.py
-  cojudge submit valid-parens stack.cpp
-`);
-    return;
-  }
-
-  if (!slug || !filename) {
-    console.log(`
-cojudge submit - Submit code against official test cases
-
-Usage:
-  cojudge submit <slug> <file>   Submit code for a problem
-
-Examples:
-  cojudge submit two-sum Solution.py
-  cojudge submit valid-parens stack.cpp
-`);
+  if (!filename) {
+    console.error(`Error: No solution file provided or found in workspace for '${slug}'.`);
     process.exit(1);
   }
 
@@ -77,8 +104,8 @@ Examples:
     process.exit(1);
   }
 
-  const pids = getPIDs(PORT);
-  if (pids.length === 0) {
+  const reachable = (await isServerReachable(PORT)) || getPIDs(PORT).length > 0;
+  if (!reachable) {
     console.log("Server not running. Starting it first...");
     await new Promise((resolve) => {
       startServer(PORT, () => {
@@ -255,6 +282,7 @@ Examples:
         if (metricsParts.length > 0) console.log(`\x1b[2m${metricsParts.join("  |  ")}\x1b[0m`);
 
         markProblem(slug, true);
+        await syncSolvedToServer(PORT, slug, true);
       } else {
         process.stdout.write(
           `Testing... ${startTcNo}/${totalTcCount} passed\r`,

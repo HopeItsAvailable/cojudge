@@ -51,6 +51,8 @@ ARG IS_DEMO_SITE
 ENV IS_DEMO_SITE=$IS_DEMO_SITE
 
 COPY --from=build /usr/src/app/build ./build
+COPY --from=build /usr/src/app/bin ./bin
+COPY --from=build /usr/src/app/data ./data
 COPY --from=build /usr/src/app/courses ./courses
 COPY --from=build /usr/src/app/problems ./problems
 COPY --from=build /usr/src/app/package.json ./package.json

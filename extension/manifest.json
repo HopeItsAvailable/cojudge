@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "Cojudge LeetCode Sync",
+  "version": "1.0.0",
+  "description": "Two-way sync between your logged-in LeetCode account and local Cojudge (localhost:5375). Pull solved checkmarks and accepted code, or push passing solutions on demand.",
+  "permissions": [
+    "cookies",
+    "declarativeNetRequestWithHostAccess",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://leetcode.com/*",
+    "http://localhost:5375/*",
+    "http://127.0.0.1:5375/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Cojudge LeetCode Sync",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  }
+}

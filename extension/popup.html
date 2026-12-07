@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cojudge LeetCode Sync</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <main class="popup">
+    <header class="header">
+      <div class="brand">
+        <img src="icons/icon-48.png" alt="Cojudge" class="logo" width="24" height="24" />
+        <div>
+          <h1>Cojudge Sync</h1>
+          <p class="subtitle">Two-way local LeetCode bridge</p>
+        </div>
+      </div>
+      <button id="refreshBtn" class="icon-btn" type="button" title="Refresh status">↻</button>
+    </header>
+
+    <section class="status-grid" aria-label="Connection status">
+      <div class="status-card">
+        <span class="status-label">LeetCode</span>
+        <span id="lcStatus" class="status-badge pending">Checking…</span>
+      </div>
+      <div class="status-card">
+        <span class="status-label">Cojudge</span>
+        <span id="cjStatus" class="status-badge pending">Checking…</span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Pull from LeetCode</h2>
+        <span id="solvedCounter" class="meta"></span>
+      </div>
+      <p class="hint">Uses your active browser session on leetcode.com. No cookie pasting required.</p>
+      <div class="options">
+        <label class="checkbox-row">
+          <input id="includeCodeCheckbox" type="checkbox" checked />
+          <span>Pull latest accepted code into workspace</span>
+        </label>
+        <label class="checkbox-row">
+          <input id="overwriteCheckbox" type="checkbox" />
+          <span>Overwrite newer local edits</span>
+        </label>
+      </div>
+      <button id="pullBtn" class="btn primary" type="button">Pull Solved &amp; Code</button>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Push to LeetCode</h2>
+        <button id="pushQueuedBtn" class="btn small secondary" type="button" disabled>Push Queued</button>
+      </div>
+      <div id="pushList" class="push-list">
+        <p class="empty-msg">Checking queued &amp; workspace solutions…</p>
+      </div>
+    </section>
+
+    <section id="feedbackBox" class="feedback hidden" role="status" aria-live="polite"></section>
+
+    <footer class="footer">
+      <label class="server-row" for="serverUrlInput">
+        <span>Server</span>
+        <input id="serverUrlInput" type="url" value="http://localhost:5375" spellcheck="false" />
+        <button id="saveServerBtn" class="btn tiny" type="button">Save</button>
+      </label>
+    </footer>
+  </main>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,481 @@
+#!/usr/bin/env bash
+# Cojudge thin host CLI shim — talks directly to a containerized Cojudge server
+# at http://localhost:5375 with zero host Node.js dependency.
+# Requires: bash, curl, python3 (standard on macOS/Linux/WSL).
+set -euo pipefail
+
+COJUDGE_URL="${COJUDGE_URL:-http://localhost:${COJUDGE_PORT:-5375}}"
+COJUDGE_WORKSPACE="${COJUDGE_WORKSPACE:-${COJUDGE_WORKSPACE_DIR:-$HOME/dev/leetcode}}"
+COJUDGE_DEFAULT_LANG="${COJUDGE_DEFAULT_LANG:-python}"
+
+show_help() {
+  cat <<'EOF'
+Cojudge Host CLI Shim — Thin local CLI for containerized Cojudge (localhost:5375)
+
+Usage:
+  cojudge <lc-id|slug> [file]        Open problem in VS Code + synced Cojudge UI/visualizer
+  cojudge --id <number> [--lang L]   Resolve LeetCode # and open in VS Code + Cojudge UI
+  cojudge --name <query> [--lang L]  Fuzzy-search problem name and open in VS Code + UI
+  cojudge open <target> [file]       Open a problem (by LeetCode #, slug, or --name)
+  cojudge init <target> [--lang L]   Write starter code into workspace (or --output <file>)
+  cojudge run <target> [file]        Run sample tests against Cojudge server
+  cojudge submit <target> [file]     Submit against official tests & update progress
+  cojudge push <target> [file]       Queue local solution for on-demand LeetCode push
+  cojudge list [filter]              List problems (solved|unsolved|easy|medium|hard|blind75|nc150|<query>)
+  cojudge mark <target>              Mark problem solved in ~/.cojudge/progress.json
+  cojudge unmark <target>            Unmark problem solved
+  cojudge status | -s                Check if Cojudge container is reachable
+  cojudge --help | -h                Show this help
+
+Environment:
+  COJUDGE_PORT         Server port (default: 5375)
+  COJUDGE_URL          Full server URL (default: http://localhost:5375)
+  COJUDGE_WORKSPACE    Local solutions folder (default: ~/dev/leetcode)
+  COJUDGE_DEFAULT_LANG Default language for open/init (default: python)
+
+Examples:
+  cojudge 424
+  cojudge --name "repeating char"
+  cojudge run 424
+  cojudge submit 424
+  cojudge push 424
+  cojudge list unsolved
+EOF
+}
+
+open_url() {
+  local url="$1"
+  if [[ -n "${COJUDGE_NO_BROWSER:-}" ]]; then
+    echo "Cojudge URL: $url"
+    return 0
+  fi
+  if command -v open >/dev/null 2>&1; then
+    open "$url" >/dev/null 2>&1 &
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$url" >/dev/null 2>&1 &
+  elif command -v cmd.exe >/dev/null 2>&1; then
+    cmd.exe /c start "" "$url" >/dev/null 2>&1 &
+  else
+    echo "Open in browser: $url"
+  fi
+}
+
+open_vscode() {
+  local file="$1"
+  if [[ -n "${COJUDGE_NO_VSCODE:-}" ]]; then
+    return 0
+  fi
+  if command -v code >/dev/null 2>&1; then
+    code "$file" >/dev/null 2>&1 &
+    echo "Opened in VS Code: $file"
+  else
+    echo "VS Code CLI ('code') not in PATH; edit file at: $file"
+  fi
+}
+
+require_server() {
+  if ! curl -fsS --max-time 2 "${COJUDGE_URL}/api/progress" >/dev/null 2>&1; then
+    echo "Error: Cojudge server not reachable at ${COJUDGE_URL}." >&2
+    echo "Start it with: docker compose up -d" >&2
+    exit 1
+  fi
+}
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "Error: python3 is required for the cojudge host shim." >&2
+  exit 1
+fi
+
+if [[ $# -eq 0 ]]; then
+  require_server
+  open_url "${COJUDGE_URL}"
+  exit 0
+fi
+
+case "$1" in
+  -h|--help|help)
+    show_help
+    exit 0
+    ;;
+  -s|--status|status)
+    if curl -fsS --max-time 2 "${COJUDGE_URL}/api/progress" >/dev/null 2>&1; then
+      echo "cojudge is RUNNING at ${COJUDGE_URL}"
+      exit 0
+    else
+      echo "cojudge is NOT RUNNING at ${COJUDGE_URL}"
+      exit 1
+    fi
+    ;;
+esac
+
+require_server
+
+exec python3 - "$COJUDGE_URL" "$COJUDGE_WORKSPACE" "$COJUDGE_DEFAULT_LANG" "$@" <<'PY'
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BASE_URL = sys.argv[1].rstrip("/")
+WORKSPACE = os.path.expanduser(sys.argv[2])
+DEFAULT_LANG = sys.argv[3]
+ARGS = sys.argv[4:]
+
+EXT_BY_LANG = {
+    "python": ".py",
+    "java": ".java",
+    "cpp": ".cpp",
+    "rust": ".rs",
+    "csharp": ".cs",
+    "go": ".go",
+    "typescript": ".ts",
+    "javascript": ".js",
+    "php": ".php",
+}
+LANG_BY_EXT = {v: k for k, v in EXT_BY_LANG.items()}
+LANG_BY_EXT[".cc"] = "cpp"
+
+def api_request(path, method="GET", payload=None):
+    url = f"{BASE_URL}{path}"
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json"} if data is not None else {}
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace")
+        try:
+            body = json.loads(raw)
+        except Exception:
+            body = {"error": raw or str(e)}
+        return e.code, body
+
+def open_browser(url):
+    if os.environ.get("COJUDGE_NO_BROWSER"):
+        print(f"Cojudge URL: {url}")
+        return
+    for cmd in (["open", url], ["xdg-open", url]):
+        if shutil_which(cmd[0]):
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+    print(f"Open in browser: {url}")
+
+def open_vscode(path):
+    if os.environ.get("COJUDGE_NO_VSCODE"):
+        return
+    if shutil_which("code"):
+        subprocess.Popen(["code", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print(f"Opened in VS Code: {path}")
+    else:
+        print(f"VS Code CLI ('code') not found; file ready at: {path}")
+
+def shutil_which(name):
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        p = os.path.join(d, name)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
+
+def parse_target(argv):
+    mode = "auto"
+    query = None
+    lang = None
+    output = None
+    no_vscode = False
+    no_browser = False
+    positional = []
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--id" and i + 1 < len(argv):
+            mode = "id"
+            query = argv[i + 1]
+            i += 2
+        elif tok == "--name" and i + 1 < len(argv):
+            mode = "name"
+            query = argv[i + 1]
+            i += 2
+        elif tok == "--lang" and i + 1 < len(argv):
+            lang = argv[i + 1]
+            i += 2
+        elif tok in ("--output", "-o") and i + 1 < len(argv):
+            output = argv[i + 1]
+            i += 2
+        elif tok == "--no-vscode":
+            no_vscode = True
+            i += 1
+        elif tok == "--no-browser":
+            no_browser = True
+            i += 1
+        elif tok.startswith("-"):
+            i += 1
+        else:
+            positional.append(tok)
+            i += 1
+    if not query and positional:
+        query = positional.pop(0)
+    file_arg = positional[0] if positional else None
+    return mode, query, file_arg, lang, output, no_vscode, no_browser
+
+def resolve_problem(query, mode="auto", lang=None):
+    qs = urllib.parse.urlencode({"q": query, "mode": mode, "lang": lang or DEFAULT_LANG})
+    status, data = api_request(f"/api/problems/resolve?{qs}")
+    if status != 200 or not data.get("installed"):
+        print(f"Error: {data.get('error', f'Problem {query!r} not found.')}", file=sys.stderr)
+        sys.exit(1)
+    return data
+
+def find_workspace_file(slug, lc_id, lang=None):
+    candidates = []
+    for folder in (os.getcwd(), WORKSPACE):
+        if not os.path.isdir(folder):
+            continue
+        for name in os.listdir(folder):
+            full = os.path.join(folder, name)
+            if not os.path.isfile(full):
+                continue
+            stem, ext = os.path.splitext(name)
+            flang = LANG_BY_EXT.get(ext.lower())
+            if not flang:
+                continue
+            if lang and flang != lang:
+                continue
+            st = stem.lower()
+            if st == slug or (lc_id and st in (f"{lc_id}_{slug}", f"{lc_id}-{slug}")):
+                candidates.append((os.path.getmtime(full), full, flang))
+    if not candidates:
+        return None, None
+    candidates.sort(reverse=True)
+    return candidates[0][1], candidates[0][2]
+
+cmd = ARGS[0]
+sub_args = ARGS[1:]
+
+if cmd in ("--id", "--name"):
+    cmd = "open"
+    sub_args = ARGS
+elif cmd not in ("open", "init", "run", "submit", "push", "list", "mark", "unmark"):
+    cmd = "open"
+    sub_args = ARGS
+
+if cmd == "list":
+    filt = " ".join(a for a in sub_args if not a.startswith("-")).strip()
+    qs = urllib.parse.urlencode({"filter": filt}) if filt else ""
+    status, data = api_request(f"/api/problems/list?{qs}" if qs else "/api/problems/list")
+    if status != 200:
+        print(f"Error: {data.get('error', 'Failed to list problems')}", file=sys.stderr)
+        sys.exit(1)
+    probs = data.get("problems", [])
+    max_slug = min(52, max([16] + [len(p["id"]) for p in probs]))
+    for p in probs:
+        lc = f"#{p['leetcodeId']:<4}" if p.get("leetcodeId") else "     "
+        mark = "\u2705" if p.get("solved") else "  "
+        print(f"  {lc} {mark} {p['id']:<{max_slug}}  {p.get('difficulty', '')}")
+    total = data.get("total", len(probs))
+    solved = data.get("solvedCount", 0)
+    pct = round((solved / total) * 100) if total else 0
+    print(f"\nProgress: {solved}/{total} ({pct}%)")
+    sys.exit(0)
+
+if cmd in ("mark", "unmark"):
+    mode, query, *_ = parse_target(sub_args)
+    if not query:
+        print(f"Usage: cojudge {cmd} <lc-id|slug|--id N|--name query>", file=sys.stderr)
+        sys.exit(1)
+    prob = resolve_problem(query, mode)
+    solved = cmd == "mark"
+    status, _ = api_request("/api/progress", method="POST", payload={"slug": prob["id"], "solved": solved})
+    if status != 200:
+        print("Error: Failed to update progress.", file=sys.stderr)
+        sys.exit(1)
+    print(f"{'Marked' if solved else 'Unmarked'} '{prob['id']}' as solved.")
+    sys.exit(0)
+
+if cmd == "init":
+    mode, query, _, lang, output, _, _ = parse_target(sub_args)
+    if not query:
+        print("Usage: cojudge init <lc-id|slug> [--lang python] [--output file]", file=sys.stderr)
+        sys.exit(1)
+    lang = lang or DEFAULT_LANG
+    prob = resolve_problem(query, mode, lang)
+    starter = prob.get("starterCode")
+    if starter is None:
+        print(f"Error: Language '{lang}' not available.", file=sys.stderr)
+        sys.exit(1)
+    if not output:
+        os.makedirs(WORKSPACE, exist_ok=True)
+        output = os.path.join(WORKSPACE, prob["suggestedFileName"])
+    if os.path.exists(output):
+        print(f"Error: File '{output}' already exists.", file=sys.stderr)
+        sys.exit(1)
+    os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
+    with open(output, "w", encoding="utf-8") as f:
+        f.write(starter)
+    print(f"Initialized '{prob['id']}' in {output}")
+    sys.exit(0)
+
+if cmd == "open":
+    mode, query, file_arg, lang, _, no_vscode, no_browser = parse_target(sub_args)
+    if not query:
+        print("Usage: cojudge open <lc-id|slug> [file] [--lang python]", file=sys.stderr)
+        sys.exit(1)
+    prob = resolve_problem(query, mode, lang)
+    slug = prob["id"]
+    lc_id = prob.get("leetcodeId")
+    if file_arg:
+        target_file = os.path.abspath(file_arg)
+        if not os.path.exists(target_file):
+            print(f"Error: File '{file_arg}' does not exist.", file=sys.stderr)
+            sys.exit(1)
+    else:
+        target_file, detected_lang = find_workspace_file(prob["slug"], lc_id, lang)
+        if not target_file:
+            use_lang = lang or DEFAULT_LANG
+            os.makedirs(WORKSPACE, exist_ok=True)
+            target_file = os.path.join(WORKSPACE, prob["suggestedFileName"])
+            if not os.path.exists(target_file):
+                with open(target_file, "w", encoding="utf-8") as f:
+                    f.write(prob.get("starterCode") or "")
+                print(f"Initialized {target_file}")
+    if not no_vscode:
+        open_vscode(target_file)
+    in_workspace = os.path.dirname(os.path.abspath(target_file)) == os.path.abspath(WORKSPACE)
+    if in_workspace:
+        url = f"{BASE_URL}/problems/{slug}?workspaceFile={urllib.parse.quote(os.path.basename(target_file))}"
+    else:
+        with open(target_file, "r", encoding="utf-8") as f:
+            content = f.read()
+        ext = os.path.splitext(target_file)[1].lower()
+        tlang = LANG_BY_EXT.get(ext, "plaintext")
+        tabs = json.dumps([{"name": os.path.basename(target_file), "lang": tlang, "content": content}])
+        url = f"{BASE_URL}/problems/{slug}?tabs={urllib.parse.quote(tabs)}"
+    if not no_browser:
+        open_browser(url)
+    else:
+        print(f"Cojudge URL: {url}")
+    sys.exit(0)
+
+if cmd in ("run", "submit", "push"):
+    mode, query, file_arg, lang, *_ = parse_target(sub_args)
+    if not query:
+        print(f"Usage: cojudge {cmd} <lc-id|slug> [file]", file=sys.stderr)
+        sys.exit(1)
+    prob = resolve_problem(query, mode, lang)
+    slug = prob["id"]
+    lc_id = prob.get("leetcodeId")
+    if file_arg:
+        target_file = os.path.abspath(file_arg)
+        if not os.path.exists(target_file):
+            print(f"Error: File '{file_arg}' does not exist.", file=sys.stderr)
+            sys.exit(1)
+        flang = lang or LANG_BY_EXT.get(os.path.splitext(target_file)[1].lower(), DEFAULT_LANG)
+    else:
+        target_file, flang = find_workspace_file(prob["slug"], lc_id, lang)
+        if not target_file:
+            print(f"Error: No solution file found for '{slug}'. Pass a file or run 'cojudge {slug}'.", file=sys.stderr)
+            sys.exit(1)
+    with open(target_file, "r", encoding="utf-8") as f:
+        code = f.read()
+
+    if cmd == "push":
+        status, res = api_request(
+            "/api/leetcode-sync/push-queue",
+            method="POST",
+            payload={
+                "slug": prob["slug"],
+                "leetcodeId": lc_id,
+                "lang": flang,
+                "fileName": os.path.basename(target_file),
+                "filePath": target_file,
+                "code": code,
+            },
+        )
+        if status != 200 or not res.get("ok"):
+            print(f"Error: {res.get('error', 'Failed to queue push')}", file=sys.stderr)
+            sys.exit(1)
+        id_label = f"#{lc_id} " if lc_id else ""
+        print(f"Queued {id_label}{prob['slug']} ({flang}) from {target_file}")
+        print('Click "Push" in the Cojudge LeetCode Sync extension to submit it on LeetCode.')
+        sys.exit(0)
+
+    if cmd == "run":
+        print(f"Running sample tests for '{slug}' with {target_file}...")
+        status, job = api_request(
+            "/api/run",
+            method="POST",
+            payload={"problemId": slug, "language": flang, "code": code, "testCases": prob.get("testCases", [])},
+        )
+        if status != 200 or "jobId" not in job:
+            print(f"Error: {job.get('error', 'Run failed')}", file=sys.stderr)
+            sys.exit(1)
+        for _ in range(150):
+            pstatus, pdata = api_request(f"/api/run?jobId={urllib.parse.quote(job['jobId'])}")
+            if pstatus != 200 or pdata.get("error"):
+                print(f"Error: {pdata.get('error', 'Execution failed')}", file=sys.stderr)
+                sys.exit(1)
+            if pdata.get("ready"):
+                if pdata.get("timeout"):
+                    print("Error: Execution timed out", file=sys.stderr)
+                    sys.exit(1)
+                all_ok = True
+                for idx, r in enumerate(pdata.get("results", []), 1):
+                    ok = bool(r.get("isCorrect"))
+                    if not ok:
+                        all_ok = False
+                    print(f"\nTEST CASE {idx:02d}")
+                    print(f"EXPECTED: {r.get('correctAnswer')}")
+                    print(f"ACTUAL:   {r.get('output')}")
+                    print(f"VERDICT:  {'PASS' if ok else 'FAILED'}")
+                sys.exit(0 if all_ok else 1)
+            time.sleep(0.1)
+        print("Error: Timed out waiting for judge.", file=sys.stderr)
+        sys.exit(1)
+
+    if cmd == "submit":
+        print(f"Submitting '{slug}' with {target_file}...")
+        start_tc = 0
+        total_tc = 0
+        while True:
+            status, job = api_request(
+                "/api/submit",
+                method="POST",
+                payload={"problemId": slug, "language": flang, "code": code, "startTcNo": start_tc},
+            )
+            if status != 200 or "jobId" not in job:
+                print(f"Error: {job.get('error', 'Submit failed')}", file=sys.stderr)
+                sys.exit(1)
+            batch = None
+            for _ in range(200):
+                pstatus, pdata = api_request(f"/api/submit?jobId={urllib.parse.quote(job['jobId'])}")
+                if pstatus != 200 or pdata.get("error"):
+                    print(f"Error: {pdata.get('error', 'Submission failed')}", file=sys.stderr)
+                    sys.exit(1)
+                if pdata.get("ready"):
+                    if pdata.get("timeout"):
+                        print("Error: Time Limit Exceeded", file=sys.stderr)
+                        sys.exit(1)
+                    batch = pdata
+                    break
+                time.sleep(0.1)
+            if batch is None:
+                print("Error: Submission timed out", file=sys.stderr)
+                sys.exit(1)
+            total_tc = batch.get("totalTc") or total_tc
+            results = batch.get("results") or []
+            failed = next((r for r in results if not r.get("isCorrect")), None)
+            if failed:
+                passed_here = results.index(failed)
+                print(f"\nFAILED at Test Case {start_tc + passed_here + 1}")
+                print(f"EXPECTED: {failed.get('correctAnswer')}")
+                print(f"ACTUAL:   {failed.get('output')}")
+                sys.exit(1)
+            start_tc += len(results)
+            if batch.get("allAccepted") or (total_tc > 0 and start_tc >= total_tc):
+                print(f"\nACCEPTED ({total_tc}/{total_tc} test cases passed)")
+                sys.exit(0)
+PY

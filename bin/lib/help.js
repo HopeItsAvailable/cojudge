@@ -2,58 +2,60 @@ import { isDesktopCli } from "./utils.js";
 
 export function showHelp() {
   console.log(`
-${isDesktopCli ? "Cojudge desktop CLI" : "Cojudge CLI - Offline code judge"}
+${isDesktopCli ? "Cojudge desktop CLI" : "Cojudge CLI — Offline-first LeetCode code judge & sync workflow"}
 
 Usage:
   ${isDesktopCli ? "cojudge                        Show this help message" : "cojudge [options]              Start the server and open in browser"}
-  cojudge start <slug> <file>    Open a specific problem or playground with a file
-  cojudge [file]                 Same as 'cojudge playground [file]'
-  cojudge list                   List all available problem slugs
-  cojudge search <keyword>       Search problems by keyword (in title, slug, and statement)
-  cojudge run <slug> <file>     Run sample tests for a problem
-  cojudge run <file>              Run a playground file
-  cojudge submit <slug> <file>   Submit code for a problem
-  cojudge debug <jobId>           Show debug session state
-  cojudge debug continue <jobId>  Continue a debug session
-  cojudge debug step <jobId>      Step over in a debug session
-  cojudge debug stop <jobId>      Stop a debug session
-  cojudge debug eval <jobId> <variable>
-                                 Show the value of a variable in the current runtime
-  cojudge mark <slug>             Mark a problem as solved
-  cojudge unmark <slug>          Unmark a problem as solved
-  cojudge init <slug>           Initialize a problem file with starter code
-                                  (Options: --lang java|python|cpp|rust|csharp|go|php)
-  cojudge plugin <cmd>          Manage problem-pack plugins (list|search|install|uninstall|enable|disable|upgrade)
-  cojudge sync                  Show content status (auto-updates unedited copies)
-  cojudge sync --reset <id>     Reset a problem/course to the bundled version
-  cojudge sync --reset --all    Reset all modified content to bundled versions
-  cojudge -p, --port <number>    Specify port (default: 5375)
-  cojudge -v, --version          Show installed release number
-  cojudge version                Same as 'cojudge --version'
-  cojudge -u, --update           ${isDesktopCli ? "Check GitHub Releases for a newer app" : "Update cojudge to the latest version"}
-  cojudge update                 Same as 'cojudge --update'
-                                  ${isDesktopCli ? "(prints the download for this device, then reinstall the CLI from the app menu)" : "(restarts the server if it is running)"}
-  cojudge -s, --status           Show if the server is running
-  cojudge -l, --logs             Stream the server logs
-  cojudge -k, --kill             Stop the server
-  cojudge -r, --restart          Restart the server
-  cojudge -h, --help             Show this help message
+  cojudge <lc-id|slug> [file]    Open problem in VS Code + synced Cojudge UI/visualizer
+  cojudge --id <number>          Resolve LeetCode # and open in VS Code + Cojudge UI
+  cojudge --name <query>         Fuzzy-search by name and open in VS Code + Cojudge UI
+  cojudge open <target> [file]   Open a problem (by LeetCode #, slug, or --name)
+  cojudge start <slug> <file>    Open a specific problem or playground tab in browser
+  cojudge [file]                 Run/open a standalone file in playground
+
+Solving & Judging:
+  cojudge init <target> --lang <lang> [--output <file>] [--workspace]
+                                 Write starter code for a problem (java|python|cpp|rust|csharp|go|typescript|php)
+  cojudge run <target> [file]    Run sample tests (auto-detects workspace file if omitted)
+  cojudge run <file>             Run a standalone playground file
+  cojudge submit <target> [file] Submit against official tests and mark solved on PASS
+  cojudge push <target> [file]   Queue a local solution for on-demand LeetCode submission
+  cojudge debug <jobId>          Inspect/control an active debug session (continue|step|stop|eval)
+
+Browsing & Progress:
+  cojudge list [filter]          List problems with LeetCode #, solved ✅, slug & difficulty
+                                 Filters: solved, unsolved, easy, medium, hard, blind75, nc150, <query>
+  cojudge search <keyword>       Search titles, slugs, and problem statements
+  cojudge mark <target>          Mark a problem as solved (syncs ~/.cojudge/progress.json + UI)
+  cojudge unmark <target>        Unmark a problem as solved
+
+Content & Plugins:
+  cojudge plugin <cmd>           Manage problem packs (list|search|install|uninstall|enable|disable|upgrade)
+  cojudge sync [--reset <id>]    Show or reset modified content in ~/cojudge
+
+Server & Misc:
+  -p, --port <number>            Server port (default: 5375)
+  -s, --status                   Show whether the server is running
+  -l, --logs                     Stream server logs
+  -k, --kill                     Stop local server
+  -r, --restart                  Restart local server
+  -v, --version | version        Show installed version
+  -u, --update  | update         ${isDesktopCli ? "Check GitHub Releases for a newer desktop app" : "Update cojudge to the latest version"}
+  -h, --help                     Show this help message
 
 Examples:
-  cojudge start two-sum Solution.java
-  cojudge run two-sum Solution.java
-  cojudge init two-sum --lang rust --output solver.rs
-  cojudge start playground my-script.py
-  cojudge run my-script.py --debug-lines 5,10,15
-  cojudge debug abc123
-  cojudge debug step abc123
-  cojudge debug eval abc123 nums
-  cojudge mark two-sum
+  cojudge 424                                   # Open LeetCode #424 in VS Code + visualizer
+  cojudge --id 424 --lang python                # Initialize/open #424 in Python
+  cojudge --name "repeating char"               # Fuzzy-match and open #424
+  cojudge run 424                               # Run sample tests using ~/dev/leetcode/424_*.py
+  cojudge submit 424                            # Judge against official tests & update progress
+  cojudge push 424                              # Queue #424 for 1-click LeetCode extension push
+  cojudge list unsolved                         # Show unsolved problems with LeetCode #s
+  cojudge mark 424                              # Mark #424 as solved
 
-Content:
-  Problems & courses live in ~/cojudge (auto-seeded on first start).
-  Unedited copies auto-update when Cojudge ships fixes; your edits are
-  never overwritten. If an item shows as modified but you never edited it,
-  reset it with 'cojudge sync --reset <id>'. Override with COJUDGE_CONTENT_DIR.
+Paths & Environment:
+  Workspace: ~/dev/leetcode          (override: COJUDGE_WORKSPACE_DIR)
+  Progress:  ~/.cojudge/progress.json (override: COJUDGE_PROGRESS_FILE / COJUDGE_STATE_DIR)
+  Content:   ~/cojudge               (override: COJUDGE_CONTENT_DIR)
 `);
 }

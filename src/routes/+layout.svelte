@@ -4,6 +4,7 @@
 	import AppDialog from '$lib/components/AppDialog.svelte';
 	import { startCloudSync, stopCloudSync } from '$lib/cloudSync';
 	import { isDesktopRuntime } from '$lib/firebaseSettings';
+	import { hydrateUserStoreFromServer } from '$lib/stores/userStore';
 	import favicon from '$lib/assets/favicon.svg';
 	import '../app.css';
 
@@ -40,7 +41,19 @@
 
 	onMount(() => {
 		void startCloudSync();
-		return stopCloudSync;
+		void hydrateUserStoreFromServer({ force: true });
+		const refreshProgress = () => {
+			if (document.visibilityState === 'visible') {
+				void hydrateUserStoreFromServer();
+			}
+		};
+		window.addEventListener('focus', refreshProgress);
+		document.addEventListener('visibilitychange', refreshProgress);
+		return () => {
+			window.removeEventListener('focus', refreshProgress);
+			document.removeEventListener('visibilitychange', refreshProgress);
+			stopCloudSync();
+		};
 	});
 
 	onMount(() => {

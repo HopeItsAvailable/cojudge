@@ -1,0 +1,22 @@
+services:
+  cojudge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${COJUDGE_IMAGE:-cojudge:local}
+    container_name: ${COJUDGE_CONTAINER_NAME:-cojudge}
+    ports:
+      - "${COJUDGE_PORT:-5375}:3000"
+    environment:
+      - NODE_ENV=production
+      - HOST=0.0.0.0
+      - PORT=3000
+      - COJUDGE_STATE_DIR=/state
+      - COJUDGE_PROGRESS_FILE=/state/progress.json
+      - COJUDGE_CONTENT_DIR=/state/content
+      - COJUDGE_WORKSPACE_DIR=/workspace
+    volumes:
+      - "${HOST_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock"
+      - "${COJUDGE_WORKSPACE:-~/dev/leetcode}:/workspace"
+      - "${COJUDGE_STATE:-~/.cojudge}:/state"
+    restart: unless-stopped

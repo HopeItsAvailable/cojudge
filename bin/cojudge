@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-import path from "path";
 import fs from "fs";
 import { rootDir, getPort, getPIDs, openBrowser, printVersion, updateRepo, isDesktopCli, runDesktopUpdate } from "./lib/utils.js";
 import { ensureUserContentSeededSync, resolveProblemDirSync } from "./lib/contentPaths.js";
@@ -8,6 +7,8 @@ import { showHelp } from "./lib/help.js";
 import { startServer, streamLogs, killServer, restartServer } from "./lib/server.js";
 import { markProblem } from "./lib/progress.js";
 import { handleStart } from "./lib/commands/start.js";
+import { handleOpen } from "./lib/commands/open.js";
+import { handlePush } from "./lib/commands/push.js";
 import { handleRun } from "./lib/commands/run.js";
 import { handleSubmit } from "./lib/commands/submit.js";
 import { handleInit } from "./lib/commands/init.js";
@@ -16,15 +17,63 @@ import { handleSearch } from "./lib/commands/search.js";
 import { handleDebug } from "./lib/commands/debug.js";
 import { handleSync } from "./lib/commands/sync.js";
 import { handlePlugin } from "./lib/commands/plugin.js";
+import {
+  extractTargetFromArgs,
+  isServerReachable,
+  resolveProblemTarget,
+  syncSolvedToServer,
+} from "./lib/problemResolver.js";
 
 const args = process.argv.slice(2);
 const PORT = getPort(args);
+
+async function handleMarkCommand(solvedValue) {
+  const { mode, query } = extractTargetFromArgs(args, 1);
+  if (!query) {
+    console.error(
+      `Error: Please specify a problem slug, LeetCode ID, or --name to ${solvedValue ? "mark" : "unmark"}.`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  let slug = query;
+  let allowUnknown = false;
+  try {
+    const resolved = resolveProblemTarget(query, { mode });
+    if (resolved && resolved.found) {
+      slug = resolved.id || resolved.slug;
+      allowUnknown = !resolved.installed;
+    }
+  } catch (err) {
+    console.error(`Error: ${err.message}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const updated = markProblem(slug, solvedValue, { allowUnknown });
+  if (!updated) {
+    process.exitCode = 1;
+    return;
+  }
+  await syncSolvedToServer(PORT, slug, solvedValue);
+}
 
 async function main() {
   const action = args[0];
 
   if (action === "start") {
     handleStart(args, PORT);
+    return;
+  }
+
+  if (action === "open") {
+    await handleOpen(args, PORT);
+    return;
+  }
+
+  if (action === "--id" || action === "--name") {
+    await handleOpen(["open", ...args], PORT);
     return;
   }
 
@@ -38,13 +87,18 @@ async function main() {
     return;
   }
 
+  if (action === "push") {
+    await handlePush(args, PORT);
+    return;
+  }
+
   if (action === "init") {
     handleInit(args);
     return;
   }
 
   if (action === "list") {
-    listProblems();
+    await listProblems(args, PORT);
     return;
   }
 
@@ -72,22 +126,12 @@ async function main() {
   }
 
   if (action === "mark") {
-    const slug = args[1];
-    if (!slug) {
-      console.error("Error: Please specify a problem slug to mark.");
-      return;
-    }
-    markProblem(slug, true);
+    await handleMarkCommand(true);
     return;
   }
 
   if (action === "unmark") {
-    const slug = args[1];
-    if (!slug) {
-      console.error("Error: Please specify a problem slug to unmark.");
-      return;
-    }
-    markProblem(slug, false);
+    await handleMarkCommand(false);
     return;
   }
 
@@ -111,10 +155,13 @@ async function main() {
       showHelp();
       return;
     }
+    const reachable = await isServerReachable(PORT);
     const pids = getPIDs(PORT);
-    if (pids.length > 0) {
+    if (reachable || pids.length > 0) {
       console.log(
-        `Cojudge is already running on port ${PORT} (PID: ${pids.join(", ")})`,
+        pids.length > 0
+          ? `Cojudge is already running on port ${PORT} (PID: ${pids.join(", ")})`
+          : `Cojudge is already running on http://localhost:${PORT}`,
       );
       openBrowser(PORT);
       setTimeout(() => process.exit(0), 1000);
@@ -135,12 +182,15 @@ async function main() {
     }
   } else if (action === "-r" || action === "--restart") {
     restartServer(PORT);
-  } else if (action === "-s" || action === "--status") {
+  } else if (action === "-s" || action === "--status" || action === "status") {
     const pids = getPIDs(PORT);
+    const reachable = await isServerReachable(PORT);
     if (pids.length > 0) {
       console.log(
         `cojudge is RUNNING (PID: ${pids.join(", ")}) on port ${PORT}`,
       );
+    } else if (reachable) {
+      console.log(`cojudge is RUNNING (container/remote) on http://localhost:${PORT}`);
     } else {
       console.log(`cojudge is NOT RUNNING on port ${PORT}`);
     }
@@ -148,7 +198,7 @@ async function main() {
     streamLogs();
   } else if (action === "-k" || action === "--kill") {
     killServer(PORT);
-  } else if (action === "-h" || action === "--help") {
+  } else if (action === "-h" || action === "--help" || action === "help") {
     showHelp();
   } else {
     if (action && !action.startsWith("-")) {
@@ -158,13 +208,21 @@ async function main() {
 
       if (isFile && !isProblemSlug) {
         handleStart(["start", "playground", action], PORT);
-      } else if (!isProblemSlug) {
-        console.error(
-          `Error: '${action}' is neither a valid file nor problem slug. Check 'cojudge -h' for usage`,
-        );
-      } else {
-        handleStart(["start", ...args], PORT);
+        return;
       }
+
+      const resolved = resolveProblemTarget(action, { mode: "auto" });
+      if (resolved && resolved.installed) {
+        await handleOpen(["open", ...args], PORT);
+        return;
+      }
+
+      console.error(
+        resolved?.error
+          ? `Error: ${resolved.error}`
+          : `Error: '${action}' is neither a valid file nor problem ID/slug. Check 'cojudge -h' for usage`,
+      );
+      process.exitCode = 1;
       return;
     }
     console.log(`Unknown command: ${action}`);
