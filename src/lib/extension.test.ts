@@ -2,11 +2,15 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+	buildLeetCodeProblemUrl,
+	buildPopupPushList,
 	buildPullPayload,
+	computeClearPushedState,
 	extractSlugFromProblemUrl,
 	extractSolvedFromGraphql,
 	extractSolvedFromRestProblems,
 	formatSubmissionVerdict,
+	isDismissedSyncedItem,
 	mapCojudgeLangToLeetCode,
 	mapLeetCodeLangToCojudge,
 	normalizeServerUrl,
@@ -200,6 +204,123 @@ describe('MV3 background service worker behavior', () => {
 		expect(res.results[0]).toMatchObject({ done: false, accepted: false, status: 'PENDING' });
 		expect(fetchCalls.some((c) => c.url.endsWith('/api/leetcode-sync/push-queue'))).toBe(false);
 	});
+
+	it('records accepted pushes in storage and clears only pushed/synced items while keeping queued and unpushed entries', async () => {
+		vi.useFakeTimers();
+		const queuedItem = {
+			id: '3sum:python',
+			slug: '3sum',
+			leetcodeId: 15,
+			lang: 'python',
+			fileName: '15_3sum.py',
+			code: 'class Solution: pass'
+		};
+		const unpushedWorkspaceItem = {
+			id: 'valid-anagram:python',
+			slug: 'valid-anagram',
+			leetcodeId: 242,
+			lang: 'python',
+			fileName: '242_valid-anagram.py',
+			code: 'class Solution: pass',
+			updatedAt: '2026-12-10T10:00:00.000Z',
+			solved: false
+		};
+		const syncedWorkspaceItem = {
+			id: 'contains-duplicate:python',
+			slug: 'contains-duplicate',
+			leetcodeId: 217,
+			lang: 'python',
+			fileName: '217_contains-duplicate.py',
+			code: 'class Solution: pass',
+			updatedAt: '2026-12-10T09:00:00.000Z',
+			solved: true
+		};
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith('/graphql')) {
+				const body = JSON.parse(String(init?.body || '{}'));
+				if (body.query.includes('userStatus')) {
+					return new Response(JSON.stringify({ data: { userStatus: { isSignedIn: true, username: 'alice' } } }));
+				}
+				return new Response(JSON.stringify({ data: { question: { questionId: '1' } } }));
+			}
+			if (url.endsWith('/problems/two-sum/submit/')) {
+				return new Response(JSON.stringify({ submission_id: 2001 }));
+			}
+			if (url.endsWith('/submissions/detail/2001/check/')) {
+				return new Response(
+					JSON.stringify({ state: 'SUCCESS', status_msg: 'Accepted', status_code: 10 })
+				);
+			}
+			if (url.endsWith('/api/leetcode-sync/push-queue')) {
+				return new Response(JSON.stringify({ ok: true, removed: true }));
+			}
+			if (url.endsWith('/api/progress')) {
+				return new Response(JSON.stringify({ solvedSlugs: ['two-sum', 'contains-duplicate'] }));
+			}
+			if (url.endsWith('/api/leetcode-sync/push-candidates')) {
+				return new Response(
+					JSON.stringify({
+						queued: [queuedItem],
+						workspace: [unpushedWorkspaceItem, syncedWorkspaceItem]
+					})
+				);
+			}
+			return new Response('{}', { status: 404 });
+		});
+
+		const { sendMessage } = await loadBackgroundWithMocks(fetchMock as any);
+
+		// Push an accepted item -> should be recorded in pushedItems
+		const pushPromise = sendMessage({
+			type: 'pushToLeetCode',
+			serverUrl: 'http://localhost:5375',
+			candidates: [
+				{
+					id: 'two-sum:python',
+					slug: 'two-sum',
+					leetcodeId: 1,
+					lang: 'python',
+					fileName: '1_two-sum.py',
+					code: 'class Solution: pass'
+				}
+			]
+		});
+		await vi.runAllTimersAsync();
+		const pushRes = await pushPromise;
+		expect(pushRes.ok).toBe(true);
+
+		const statusBeforeClear = await sendMessage({ type: 'checkStatus', serverUrl: 'http://localhost:5375' });
+		expect(statusBeforeClear.ok).toBe(true);
+		expect(statusBeforeClear.pushedItems).toHaveLength(1);
+		expect(statusBeforeClear.pushedItems[0].slug).toBe('two-sum');
+
+		// Clear pushed/synced items
+		const clearRes = await sendMessage({
+			type: 'clearPushed',
+			serverUrl: 'http://localhost:5375',
+			queued: [queuedItem],
+			workspace: [unpushedWorkspaceItem, syncedWorkspaceItem]
+		});
+		expect(clearRes.ok).toBe(true);
+		expect(clearRes.clearedCount).toBe(2); // two-sum (pushed) + contains-duplicate (synced)
+		expect(clearRes.pushedItems).toEqual([]);
+		expect(clearRes.dismissedSynced['contains-duplicate:python']).toBe('2026-12-10T09:00:00.000Z');
+		expect(clearRes.dismissedSynced['3sum:python']).toBeUndefined();
+		expect(clearRes.dismissedSynced['valid-anagram:python']).toBeUndefined();
+
+		// Re-check status (simulates reopening popup): cleared state persists
+		const statusAfterClear = await sendMessage({ type: 'checkStatus', serverUrl: 'http://localhost:5375' });
+		const rendered = buildPopupPushList({
+			queued: statusAfterClear.cojudge.queued,
+			workspace: statusAfterClear.cojudge.workspace,
+			pushedItems: statusAfterClear.pushedItems,
+			dismissedSynced: statusAfterClear.dismissedSynced
+		});
+		expect(rendered.items.map((i) => i.slug)).toEqual(['3sum', 'valid-anagram']);
+		expect(rendered.clearableCount).toBe(0);
+	});
 });
 
 describe('MV3 extension sync helpers', () => {
@@ -286,5 +407,102 @@ describe('MV3 extension sync helpers', () => {
 			solutions: [{ slug: 'two-sum', lang: 'python', code: 'pass', timestamp: 1700000000 }],
 			overwrite: false
 		});
+	});
+
+	it('builds safe LeetCode problem URLs and rejects invalid or malicious slugs', () => {
+		expect(buildLeetCodeProblemUrl('two-sum')).toBe('https://leetcode.com/problems/two-sum/');
+		expect(buildLeetCodeProblemUrl('  Two-Sum  ')).toBe('https://leetcode.com/problems/two-sum/');
+		expect(buildLeetCodeProblemUrl('3sum')).toBe('https://leetcode.com/problems/3sum/');
+
+		expect(buildLeetCodeProblemUrl('')).toBeNull();
+		expect(buildLeetCodeProblemUrl('   ')).toBeNull();
+		expect(buildLeetCodeProblemUrl(null)).toBeNull();
+		expect(buildLeetCodeProblemUrl(undefined)).toBeNull();
+		expect(buildLeetCodeProblemUrl('../admin')).toBeNull();
+		expect(buildLeetCodeProblemUrl('two-sum/description')).toBeNull();
+		expect(buildLeetCodeProblemUrl('two-sum?foo=1')).toBeNull();
+		expect(buildLeetCodeProblemUrl('two-sum#section')).toBeNull();
+		expect(buildLeetCodeProblemUrl('javascript:alert(1)')).toBeNull();
+		expect(buildLeetCodeProblemUrl('<script>alert(1)</script>')).toBeNull();
+		expect(buildLeetCodeProblemUrl('-leading-hyphen')).toBeNull();
+		expect(buildLeetCodeProblemUrl('two sum')).toBeNull();
+	});
+
+	it('clears pushed and synced entries while preserving queued/unpushed items and re-showing modified files', () => {
+		const queued = [{ id: 'two-sum:python', slug: 'two-sum', lang: 'python', code: 'pass' }];
+		const workspace = [
+			{
+				id: 'valid-anagram:python',
+				slug: 'valid-anagram',
+				lang: 'python',
+				code: 'pass',
+				updatedAt: '2026-12-10T10:00:00.000Z',
+				solved: false
+			},
+			{
+				id: 'group-anagrams:python',
+				slug: 'group-anagrams',
+				lang: 'python',
+				code: 'pass',
+				updatedAt: '2026-12-10T09:00:00.000Z',
+				solved: true
+			}
+		];
+		const pushedItems = [
+			{
+				id: '3sum:python',
+				slug: '3sum',
+				lang: 'python',
+				status: 'Accepted',
+				pushedAt: '2026-12-10T11:00:00.000Z'
+			}
+		];
+
+		const before = buildPopupPushList({ queued, workspace, pushedItems, dismissedSynced: {} });
+		expect(before.items.map((i) => ({ slug: i.slug, status: i.listStatus, clearable: i.clearable }))).toEqual([
+			{ slug: 'two-sum', status: 'queued', clearable: false },
+			{ slug: 'valid-anagram', status: 'workspace', clearable: false },
+			{ slug: 'group-anagrams', status: 'synced', clearable: true },
+			{ slug: '3sum', status: 'pushed', clearable: true }
+		]);
+		expect(before.clearableCount).toBe(2);
+
+		const cleared = computeClearPushedState({
+			queued,
+			workspace,
+			pushedItems,
+			dismissedSynced: {},
+			nowIso: '2026-12-10T12:00:00.000Z'
+		});
+		expect(cleared.clearedCount).toBe(2);
+		expect(cleared.pushedItems).toEqual([]);
+		expect(cleared.dismissedSynced['group-anagrams:python']).toBe('2026-12-10T09:00:00.000Z');
+
+		const after = buildPopupPushList({
+			queued,
+			workspace,
+			pushedItems: cleared.pushedItems,
+			dismissedSynced: cleared.dismissedSynced
+		});
+		expect(after.items.map((i) => i.slug)).toEqual(['two-sum', 'valid-anagram']);
+		expect(after.clearableCount).toBe(0);
+
+		// Modifying a previously cleared workspace file brings it back into the list
+		const modifiedWorkspace = workspace.map((item) =>
+			item.id === 'group-anagrams:python'
+				? { ...item, updatedAt: '2026-12-10T13:00:00.000Z' }
+				: item
+		);
+		expect(
+			isDismissedSyncedItem(modifiedWorkspace[1], cleared.dismissedSynced)
+		).toBe(false);
+		const afterEdit = buildPopupPushList({
+			queued,
+			workspace: modifiedWorkspace,
+			pushedItems: cleared.pushedItems,
+			dismissedSynced: cleared.dismissedSynced
+		});
+		expect(afterEdit.items.map((i) => i.slug)).toEqual(['two-sum', 'valid-anagram', 'group-anagrams']);
+		expect(afterEdit.clearableCount).toBe(1);
 	});
 });

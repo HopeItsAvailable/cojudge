@@ -17,6 +17,52 @@ export function pickLatestAcceptedSubmission(
 	payload: unknown
 ): { id: number; lang: string; timestamp: number } | null;
 export function extractSlugFromProblemUrl(url: string | null | undefined): string | null;
+export function buildLeetCodeProblemUrl(slug: string | null | undefined): string | null;
+export function getCandidateKey(item: { id?: string; slug?: string; lang?: string } | null | undefined): string;
+export function isDismissedSyncedItem(
+	item: { id?: string; slug?: string; lang?: string; updatedAt?: string | null; pushedAt?: string | null } | null | undefined,
+	dismissedSynced: Record<string, string> | null | undefined
+): boolean;
+export interface PopupPushListItem {
+	id: string;
+	slug: string;
+	leetcodeId?: number | null;
+	lang?: string;
+	leetcodeLang?: string;
+	fileName?: string;
+	code?: string;
+	updatedAt?: string | null;
+	pushedAt?: string | null;
+	solved?: boolean;
+	verdict?: string | null;
+	listStatus: 'queued' | 'pushed' | 'synced' | 'workspace';
+	isQueued: boolean;
+	isPushed: boolean;
+	isSynced: boolean;
+	clearable: boolean;
+}
+export function buildPopupPushList(params?: {
+	queued?: Array<Record<string, any>>;
+	workspace?: Array<Record<string, any>>;
+	pushedItems?: Array<Record<string, any>>;
+	dismissedSynced?: Record<string, string>;
+	maxWorkspace?: number;
+}): {
+	items: PopupPushListItem[];
+	clearableItems: PopupPushListItem[];
+	clearableCount: number;
+};
+export function computeClearPushedState(params?: {
+	queued?: Array<Record<string, any>>;
+	workspace?: Array<Record<string, any>>;
+	pushedItems?: Array<Record<string, any>>;
+	dismissedSynced?: Record<string, string>;
+	nowIso?: string;
+}): {
+	clearedCount: number;
+	pushedItems: Array<Record<string, any>>;
+	dismissedSynced: Record<string, string>;
+};
 export function formatSubmissionVerdict(checkData: unknown): {
 	done: boolean;
 	accepted: boolean;
