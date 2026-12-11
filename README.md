@@ -289,7 +289,7 @@ Use your already-logged-in `leetcode.com` browser session on click — **zero ma
 4. Make sure you are signed into `https://leetcode.com` in the same browser.
 5. Click the **Cojudge Sync** extension icon:
    - **Pull Solved & Code:** fetches your solved checkmarks and latest accepted submissions from LeetCode and posts them to `http://localhost:5375/api/leetcode-sync/pull` (updating `~/.cojudge/progress.json` and writing `~/dev/leetcode/<lc_id>_<slug>.<ext>` without clobbering newer local edits unless checked).
-   - **Push to LeetCode:** lists solutions queued via `cojudge push <id|slug>` (plus workspace files) from `http://localhost:5375/api/leetcode-sync/push-candidates` and submits them on demand to LeetCode, reporting live submission verdicts (`Accepted`, runtime, memory) back to the popup.
+   - **Push to LeetCode:** lists solutions queued via `cojudge push <id|slug>` (plus workspace files) from `http://localhost:5375/api/leetcode-sync/push-candidates` with clickable links to each problem on `leetcode.com`, submits them on demand to LeetCode, and reports live submission verdicts (`Accepted`, runtime, memory) back to the popup. Use **Clear Pushed** to remove already-pushed and synced items from the popup list while keeping queued and unpushed solutions (cleared workspace items reappear if modified later).
 
 ## Desktop Apps
 
