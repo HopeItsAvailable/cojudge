@@ -52,7 +52,10 @@
     <section class="panel">
       <div class="panel-header">
         <h2>Push to LeetCode</h2>
-        <button id="pushQueuedBtn" class="btn small secondary" type="button" disabled>Push Queued</button>
+        <div class="panel-actions">
+          <button id="clearPushedBtn" class="btn small secondary" type="button" disabled title="Remove already-pushed and synced items from this list">Clear Pushed</button>
+          <button id="pushQueuedBtn" class="btn small secondary" type="button" disabled>Push Queued</button>
+        </div>
       </div>
       <div id="pushList" class="push-list">
         <p class="empty-msg">Checking queued &amp; workspace solutions…</p>

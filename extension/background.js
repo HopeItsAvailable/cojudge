@@ -8,9 +8,11 @@ import {
   GQL_USER_STATUS,
   LEETCODE_BASE_URL,
   buildPullPayload,
+  computeClearPushedState,
   extractSolvedFromGraphql,
   extractSolvedFromRestProblems,
   formatSubmissionVerdict,
+  getCandidateKey,
   mapCojudgeLangToLeetCode,
   mapLeetCodeLangToCojudge,
   normalizeServerUrl,
@@ -20,7 +22,11 @@ import {
 const STORAGE_KEYS = {
   SERVER_URL: "cojudgeServerUrl",
   LAST_SYNC: "lastSyncSummary",
+  PUSHED_ITEMS: "pushedItems",
+  DISMISSED_SYNCED: "dismissedSyncedItems",
 };
+
+const MAX_PUSHED_HISTORY = 100;
 
 const LEETCODE_HEADER_RULE_ID = 1;
 let headerRulePromise = null;
@@ -81,6 +87,17 @@ async function getSavedServerUrl() {
   } catch {
     return DEFAULT_SERVER_URL;
   }
+}
+
+async function getStoredPushedItems() {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.PUSHED_ITEMS);
+  return Array.isArray(stored?.[STORAGE_KEYS.PUSHED_ITEMS]) ? stored[STORAGE_KEYS.PUSHED_ITEMS] : [];
+}
+
+async function getStoredDismissedSynced() {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.DISMISSED_SYNCED);
+  const raw = stored?.[STORAGE_KEYS.DISMISSED_SYNCED];
+  return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
 }
 
 async function getCsrfToken() {
@@ -235,17 +252,21 @@ async function handleCheckStatus(message) {
   const serverUrl = message?.serverUrl
     ? normalizeServerUrl(message.serverUrl)
     : await getSavedServerUrl();
-  const [leetcode, cojudge, stored] = await Promise.all([
+  const [leetcode, cojudge, storedLastSync, pushedItems, dismissedSynced] = await Promise.all([
     getLeetCodeUserStatus(),
     checkCojudgeServer(serverUrl),
     chrome.storage.local.get(STORAGE_KEYS.LAST_SYNC),
+    getStoredPushedItems(),
+    getStoredDismissedSynced(),
   ]);
   return {
     ok: true,
     serverUrl,
     leetcode,
     cojudge,
-    lastSync: stored[STORAGE_KEYS.LAST_SYNC] || null,
+    lastSync: storedLastSync[STORAGE_KEYS.LAST_SYNC] || null,
+    pushedItems,
+    dismissedSynced,
   };
 }
 
@@ -426,10 +447,26 @@ async function handlePush(message) {
   }
 
   const results = [];
+  const newlyAccepted = [];
   for (const item of items) {
     try {
       const result = await submitSingleCandidate(item, serverUrl);
       results.push({ ok: true, ...result });
+      if (result.done && result.accepted) {
+        newlyAccepted.push({
+          id: getCandidateKey({ id: item?.id, slug: result.slug, lang: result.lang }),
+          slug: result.slug,
+          leetcodeId: item?.leetcodeId ?? null,
+          lang: result.lang || item?.lang || "",
+          leetcodeLang: result.leetcodeLang || item?.leetcodeLang || "",
+          fileName: item?.fileName || "",
+          status: result.status,
+          runtime: result.runtime || null,
+          memory: result.memory || null,
+          pushedAt: new Date().toISOString(),
+          updatedAt: item?.updatedAt || null,
+        });
+      }
     } catch (err) {
       results.push({
         ok: false,
@@ -440,6 +477,26 @@ async function handlePush(message) {
       });
     }
     if (items.length > 1) await sleep(1200);
+  }
+
+  if (newlyAccepted.length > 0) {
+    const [existingPushed, existingDismissed] = await Promise.all([
+      getStoredPushedItems(),
+      getStoredDismissedSynced(),
+    ]);
+    const acceptedIds = new Set(newlyAccepted.map((entry) => entry.id));
+    const nextPushed = [
+      ...newlyAccepted,
+      ...existingPushed.filter((entry) => !acceptedIds.has(getCandidateKey(entry))),
+    ].slice(0, MAX_PUSHED_HISTORY);
+    const nextDismissed = { ...existingDismissed };
+    for (const id of acceptedIds) {
+      delete nextDismissed[id];
+    }
+    await chrome.storage.local.set({
+      [STORAGE_KEYS.PUSHED_ITEMS]: nextPushed,
+      [STORAGE_KEYS.DISMISSED_SYNCED]: nextDismissed,
+    });
   }
 
   const acceptedCount = results.filter((r) => r.accepted).length;
@@ -453,6 +510,43 @@ async function handlePush(message) {
   await chrome.storage.local.set({ [STORAGE_KEYS.LAST_SYNC]: summary });
 
   return { ok: true, summary, results };
+}
+
+async function handleClearPushed(message) {
+  const [pushedItems, dismissedSynced] = await Promise.all([
+    getStoredPushedItems(),
+    getStoredDismissedSynced(),
+  ]);
+
+  let queued = Array.isArray(message?.queued) ? message.queued : null;
+  let workspace = Array.isArray(message?.workspace) ? message.workspace : null;
+  if (queued === null || workspace === null) {
+    const serverUrl = message?.serverUrl
+      ? normalizeServerUrl(message.serverUrl)
+      : await getSavedServerUrl();
+    const serverCheck = await checkCojudgeServer(serverUrl);
+    if (queued === null) queued = serverCheck.reachable ? serverCheck.queued || [] : [];
+    if (workspace === null) workspace = serverCheck.reachable ? serverCheck.workspace || [] : [];
+  }
+
+  const next = computeClearPushedState({
+    queued,
+    workspace,
+    pushedItems,
+    dismissedSynced,
+  });
+
+  await chrome.storage.local.set({
+    [STORAGE_KEYS.PUSHED_ITEMS]: next.pushedItems,
+    [STORAGE_KEYS.DISMISSED_SYNCED]: next.dismissedSynced,
+  });
+
+  return {
+    ok: true,
+    clearedCount: next.clearedCount,
+    pushedItems: next.pushedItems,
+    dismissedSynced: next.dismissedSynced,
+  };
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -473,6 +567,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           return;
         case "pushToLeetCode":
           sendResponse(await handlePush(message));
+          return;
+        case "clearPushed":
+          sendResponse(await handleClearPushed(message));
           return;
         default:
           sendResponse({ ok: false, error: `Unknown message type: ${String(message?.type)}` });

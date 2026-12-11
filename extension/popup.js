@@ -1,9 +1,12 @@
+import { buildLeetCodeProblemUrl, buildPopupPushList } from "./lib/sync-helpers.js";
+
 const lcStatusEl = document.getElementById("lcStatus");
 const cjStatusEl = document.getElementById("cjStatus");
 const solvedCounterEl = document.getElementById("solvedCounter");
 const includeCodeEl = document.getElementById("includeCodeCheckbox");
 const overwriteEl = document.getElementById("overwriteCheckbox");
 const pullBtn = document.getElementById("pullBtn");
+const clearPushedBtn = document.getElementById("clearPushedBtn");
 const pushQueuedBtn = document.getElementById("pushQueuedBtn");
 const pushListEl = document.getElementById("pushList");
 const feedbackBox = document.getElementById("feedbackBox");
@@ -17,7 +20,38 @@ let currentState = {
   cojudgeReachable: false,
   queued: [],
   workspace: [],
+  pushedItems: [],
+  dismissedSynced: {},
+  clearableCount: 0,
 };
+
+function createLeetCodeProblemLink(slug, label, className = "candidate-link") {
+  const problemUrl = buildLeetCodeProblemUrl(slug);
+  if (!problemUrl) {
+    return document.createTextNode(label);
+  }
+  const link = document.createElement("a");
+  link.className = className;
+  link.href = problemUrl;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.title = `Open ${slug} on LeetCode`;
+
+  if (className === "candidate-link") {
+    const textSpan = document.createElement("span");
+    textSpan.className = "candidate-link-text";
+    textSpan.textContent = label;
+    const iconSpan = document.createElement("span");
+    iconSpan.className = "external-icon";
+    iconSpan.setAttribute("aria-hidden", "true");
+    iconSpan.textContent = "↗";
+    link.appendChild(textSpan);
+    link.appendChild(iconSpan);
+  } else {
+    link.textContent = label;
+  }
+  return link;
+}
 
 function setFeedback(text, kind = "info") {
   feedbackBox.textContent = text;
@@ -26,8 +60,38 @@ function setFeedback(text, kind = "info") {
   if (kind === "error") feedbackBox.classList.add("error");
 }
 
+function setPushResultsFeedback(results) {
+  feedbackBox.textContent = "";
+  feedbackBox.classList.remove("hidden", "ok", "error");
+  const allAccepted = results.length > 0 && results.every((r) => r.accepted);
+  feedbackBox.classList.add(allAccepted ? "ok" : "error");
+
+  for (const r of results) {
+    const line = document.createElement("div");
+    line.className = "feedback-line";
+    const slugLabel = r.slug || "unknown";
+    if (!r.ok) {
+      line.appendChild(document.createTextNode("✖ "));
+      line.appendChild(createLeetCodeProblemLink(r.slug, slugLabel, "feedback-link"));
+      line.appendChild(document.createTextNode(`: ${r.error}`));
+    } else {
+      const metrics = [r.runtime, r.memory].filter(Boolean).join(" · ");
+      const icon = r.accepted ? "✅" : "⚠";
+      line.appendChild(document.createTextNode(`${icon} `));
+      line.appendChild(createLeetCodeProblemLink(r.slug, slugLabel, "feedback-link"));
+      line.appendChild(
+        document.createTextNode(
+          ` (${r.leetcodeLang}): ${r.status}${metrics ? ` (${metrics})` : ""}`,
+        ),
+      );
+    }
+    feedbackBox.appendChild(line);
+  }
+}
+
 function setBusy(busy) {
   pullBtn.disabled = busy || !currentState.leetcodeSignedIn || !currentState.cojudgeReachable;
+  clearPushedBtn.disabled = busy || currentState.clearableCount === 0;
   pushQueuedBtn.disabled =
     busy ||
     !currentState.leetcodeSignedIn ||
@@ -39,23 +103,35 @@ function setBusy(busy) {
   }
 }
 
+function getBadgeInfo(listStatus) {
+  switch (listStatus) {
+    case "queued":
+      return { className: "pill queued", label: "Queued" };
+    case "pushed":
+      return { className: "pill pushed", label: "Pushed" };
+    case "synced":
+      return { className: "pill synced", label: "Synced" };
+    default:
+      return { className: "pill local", label: "Workspace" };
+  }
+}
+
 function renderPushList() {
   pushListEl.textContent = "";
 
-  const queuedIds = new Set(currentState.queued.map((q) => q.id));
-  const combined = [
-    ...currentState.queued.map((item) => ({ ...item, isQueued: true })),
-    ...currentState.workspace
-      .filter((item) => !queuedIds.has(item.id))
-      .slice(0, 12)
-      .map((item) => ({ ...item, isQueued: false })),
-  ];
+  const { items: combined, clearableCount } = buildPopupPushList({
+    queued: currentState.queued,
+    workspace: currentState.workspace,
+    pushedItems: currentState.pushedItems,
+    dismissedSynced: currentState.dismissedSynced,
+  });
+  currentState.clearableCount = clearableCount;
 
   if (combined.length === 0) {
     const empty = document.createElement("p");
     empty.className = "empty-msg";
     empty.textContent = currentState.cojudgeReachable
-      ? "No local solutions found yet. Run 'cojudge push <id|slug>' or save a file in ~/dev/leetcode/."
+      ? "No pending solutions to push. Run 'cojudge push <id|slug>' or save a file in ~/dev/leetcode/."
       : "Start Cojudge (localhost:5375) to see pushable solutions.";
     pushListEl.appendChild(empty);
     return;
@@ -71,34 +147,38 @@ function renderPushList() {
     const title = document.createElement("div");
     title.className = "candidate-title";
     const idPrefix = item.leetcodeId ? `#${item.leetcodeId} ` : "";
-    title.textContent = `${idPrefix}${item.slug}`;
+    title.appendChild(createLeetCodeProblemLink(item.slug, `${idPrefix}${item.slug}`));
 
     const sub = document.createElement("div");
     sub.className = "candidate-sub";
 
+    const badgeInfo = getBadgeInfo(item.listStatus);
     const badge = document.createElement("span");
-    badge.className = `pill ${item.isQueued ? "queued" : "local"}`;
-    badge.textContent = item.isQueued ? "Queued" : "Workspace";
+    badge.className = badgeInfo.className;
+    badge.textContent = badgeInfo.label;
 
     const langSpan = document.createElement("span");
-    langSpan.textContent = `${item.lang} · ${item.fileName || ""}`;
+    langSpan.textContent = [item.lang, item.fileName].filter(Boolean).join(" · ");
 
     sub.appendChild(badge);
     sub.appendChild(langSpan);
     info.appendChild(title);
     info.appendChild(sub);
 
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "btn small secondary";
-    btn.textContent = "Push";
-    btn.disabled = !currentState.leetcodeSignedIn || !currentState.cojudgeReachable;
-    btn.addEventListener("click", async () => {
-      await runPush([item]);
-    });
-
     row.appendChild(info);
-    row.appendChild(btn);
+
+    if (typeof item.code === "string" && item.code.trim()) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn small secondary";
+      btn.textContent = "Push";
+      btn.disabled = !currentState.leetcodeSignedIn || !currentState.cojudgeReachable;
+      btn.addEventListener("click", async () => {
+        await runPush([item]);
+      });
+      row.appendChild(btn);
+    }
+
     pushListEl.appendChild(row);
   }
 }
@@ -117,6 +197,11 @@ async function refreshStatus() {
 
   currentState.serverUrl = response.serverUrl || "http://localhost:5375";
   serverUrlInput.value = currentState.serverUrl;
+  currentState.pushedItems = Array.isArray(response.pushedItems) ? response.pushedItems : [];
+  currentState.dismissedSynced =
+    response.dismissedSynced && typeof response.dismissedSynced === "object"
+      ? response.dismissedSynced
+      : {};
 
   if (response.leetcode?.signedIn) {
     currentState.leetcodeSignedIn = true;
@@ -192,15 +277,41 @@ async function runPush(candidates) {
     if (!response?.ok) {
       throw new Error(response?.error || "Push failed.");
     }
-    const lines = (response.results || []).map((r) => {
-      if (!r.ok) return `✖ ${r.slug}: ${r.error}`;
-      const metrics = [r.runtime, r.memory].filter(Boolean).join(" · ");
-      const icon = r.accepted ? "✅" : "⚠";
-      return `${icon} ${r.slug} (${r.leetcodeLang}): ${r.status}${metrics ? ` (${metrics})` : ""}`;
-    });
-    const allAccepted = (response.results || []).every((r) => r.accepted);
-    setFeedback(lines.join("\n"), allAccepted ? "ok" : "error");
+    setPushResultsFeedback(response.results || []);
     await refreshStatus();
+  } catch (err) {
+    setFeedback(err instanceof Error ? err.message : String(err), "error");
+    setBusy(false);
+  }
+}
+
+async function runClearPushed() {
+  setBusy(true);
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "clearPushed",
+      serverUrl: currentState.serverUrl,
+      queued: currentState.queued,
+      workspace: currentState.workspace,
+    });
+    if (!response?.ok) {
+      throw new Error(response?.error || "Failed to clear pushed items.");
+    }
+    currentState.pushedItems = Array.isArray(response.pushedItems) ? response.pushedItems : [];
+    currentState.dismissedSynced =
+      response.dismissedSynced && typeof response.dismissedSynced === "object"
+        ? response.dismissedSynced
+        : {};
+    renderPushList();
+    setBusy(false);
+
+    const count = Number(response.clearedCount || 0);
+    setFeedback(
+      count > 0
+        ? `Cleared ${count} pushed/synced ${count === 1 ? "item" : "items"} from list.`
+        : "No pushed or synced items to clear.",
+      "ok",
+    );
   } catch (err) {
     setFeedback(err instanceof Error ? err.message : String(err), "error");
     setBusy(false);
@@ -209,6 +320,10 @@ async function runPush(candidates) {
 
 pullBtn.addEventListener("click", async () => {
   await runPull();
+});
+
+clearPushedBtn.addEventListener("click", async () => {
+  await runClearPushed();
 });
 
 pushQueuedBtn.addEventListener("click", async () => {
